@@ -1,0 +1,34 @@
+# Entorno de desarrollo/producción con un solo comando:
+#   docker compose up --build
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aurasync-backend:latest
+    container_name: aurasync-api
+    ports:
+      - "8000:8000"
+    environment:
+      AURASYNC_ENVIRONMENT: local
+      AURASYNC_LOG_LEVEL: INFO
+      AURASYNC_DATA_DIR: /data
+      AURASYNC_ENGINE: demucs
+      AURASYNC_DEMUCS_MODEL: htdemucs
+      AURASYNC_MAX_UPLOAD_SIZE_MB: 500
+    volumes:
+      - aurasync_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  aurasync_data:

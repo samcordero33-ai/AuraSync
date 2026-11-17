@@ -1,0 +1,3 @@
+# Entorno de desarrollo completo (incluye el motor real de separación).
+-r requirements.txt
+-r requirements-ci.txt

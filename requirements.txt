@@ -1,0 +1,24 @@
+# ---------------------------------------------------------------------------
+# AuraSync — dependencias de ejecución (Fase 1)
+# Instalación:  pip install -r requirements.txt
+#
+# NOTA: torch/torchaudio pesan ~800 MB en CPU y ~2.5 GB con CUDA. Para CI y
+# para desarrollo sin motor real usa `requirements-ci.txt` (sin torch).
+# ---------------------------------------------------------------------------
+
+# --- API HTTP --------------------------------------------------------------
+fastapi>=0.115,<0.116
+uvicorn[standard]>=0.30,<0.35
+pydantic>=2.7,<3.0
+pydantic-settings>=2.3,<3.0
+python-multipart>=0.0.9          # necesario para UploadFile (multipart/form-data)
+
+# --- Motor de separación de fuentes (Demucs) -------------------------------
+torch>=2.2,<3.0
+torchaudio>=2.2,<3.0
+demucs>=4.0.1,<5.0               # htdemucs / htdemucs_ft (state-of-the-art open source)
+
+# --- Análisis y E/S de audio ----------------------------------------------
+librosa>=0.10.2,<0.11            # análisis espectral, resampling, features
+numpy>=1.24,<2.0                 # demucs 4.x aún no es estable con numpy 2.x
+soundfile>=0.12,<0.14            # lectura/escritura WAV/FLAC vía libsndfile

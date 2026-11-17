@@ -1,0 +1,37 @@
+"""Tests del endpoint de salud y de la información del servicio."""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+
+def test_health_returns_ok(client: TestClient) -> None:
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["engine"]["engine"] == "mock"
+    assert body["engine"]["ready"] is True
+    assert body["storage"]["active_jobs"] == 0
+    assert body["uptime_seconds"] >= 0
+
+
+def test_health_available_under_api_prefix(client: TestClient) -> None:
+    assert client.get("/api/v1/health").status_code == 200
+
+
+def test_root_exposes_links(client: TestClient) -> None:
+    body = client.get("/").json()
+
+    assert body["health"] == "/health"
+    assert body["api"] == "/api/v1"
+    assert body["docs"] == "/docs"
+
+
+def test_openapi_schema_is_valid(client: TestClient) -> None:
+    schema = client.get("/openapi.json").json()
+
+    assert "/api/v1/audio/upload" in schema["paths"]
+    assert "/api/v1/audio/separate" in schema["paths"]
+    assert "/health" in schema["paths"]

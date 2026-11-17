@@ -1,0 +1,70 @@
+"""Excepciones de dominio de AuraSync.
+
+El dominio nunca conoce HTTP: cada excepción declara su ``status_code`` y un
+``code`` estable que el manejador global traduce a una respuesta JSON uniforme.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+class AuraSyncError(Exception):
+    """Base de todos los errores controlados de la aplicación."""
+
+    status_code: int = 500
+    code: str = "internal_error"
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.details = details or {}
+
+    def to_payload(self) -> dict[str, Any]:
+        """Representación serializable del error para la respuesta HTTP."""
+        payload: dict[str, Any] = {"code": self.code, "message": self.message}
+        if self.details:
+            payload["details"] = self.details
+        return payload
+
+
+class UnsupportedMediaTypeError(AuraSyncError):
+    """El archivo subido no es audio/vídeo soportado."""
+
+    status_code = 415
+    code = "unsupported_media_type"
+
+
+class PayloadTooLargeError(AuraSyncError):
+    """El archivo supera el límite configurado."""
+
+    status_code = 413
+    code = "payload_too_large"
+
+
+class InvalidPayloadError(AuraSyncError):
+    """La petición llegó vacía o mal formada."""
+
+    status_code = 400
+    code = "invalid_payload"
+
+
+class JobNotFoundError(AuraSyncError):
+    """El identificador de trabajo no existe o ya expiró."""
+
+    status_code = 404
+    code = "job_not_found"
+
+
+class AudioProcessingError(AuraSyncError):
+    """Fallo durante la normalización o la separación de pistas."""
+
+    status_code = 422
+    code = "audio_processing_failed"
+
+
+class EngineUnavailableError(AuraSyncError):
+    """El motor de separación (Demucs/torch) no está instalado o no es usable."""
+
+    status_code = 503
+    code = "engine_unavailable"

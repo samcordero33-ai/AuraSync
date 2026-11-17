@@ -1,0 +1,11 @@
+"""Agregador de rutas de la versión 1 de la API."""
+
+from fastapi import APIRouter
+
+from .endpoints import audio, health
+
+api_router = APIRouter()
+api_router.include_router(audio.router)
+api_router.include_router(health.router)
+
+__all__ = ["api_router"]

@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aurasync-backend"
+version = "0.1.0"
+description = "AuraSync — backend de doblaje, traducción y clonación de voz con IA (Fase 1: separación de pistas)"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "AuraSync Team" }]
+keywords = ["audio", "demucs", "fastapi", "dubbing", "voice-cloning", "stem-separation"]
+
+# ---------------------------------------------------------------------------
+# Herramientas de desarrollo
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["backend/tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["backend/app"]
+omit = ["backend/tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "raise NotImplementedError"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["backend", "scripts"]
+extend-exclude = [".venv", "data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C4", "SIM", "RUF"]
+ignore = [
+    "E501",  # el formateador ya controla el ancho de línea
+    "B008",  # FastAPI usa Depends()/File() como valor por defecto
+    "RUF001", "RUF002", "RUF003",  # acentos y signos en español son intencionales
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/*" = ["S101"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

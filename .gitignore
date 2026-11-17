@@ -1,0 +1,51 @@
+# --- Python ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+
+# --- Testing / cobertura ---------------------------------------------------
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.mypy_cache/
+.ruff_cache/
+
+# --- Entorno y secretos ----------------------------------------------------
+.env
+.env.*
+!.env.example
+
+# --- Datos de trabajo (nunca se versionan) ---------------------------------
+data/
+tmp/
+smoke-output/
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.mp4
+!backend/tests/fixtures/*.wav
+
+# --- Modelos descargados por Demucs / torch --------------------------------
+models/
+checkpoints/
+*.pt
+*.pth
+*.bin
+
+# --- Editores / SO ---------------------------------------------------------
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
