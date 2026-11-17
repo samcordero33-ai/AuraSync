@@ -105,9 +105,12 @@ git clone https://github.com/samcordero33-ai/AuraSync.git
 cd AuraSync
 
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt        # ~800 MB (torch CPU)
-cp .env.example .env
 
+# torch CPU explícito: evita descargar ~2 GB de CUDA si no tienes GPU
+pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2,<3.0" "torchaudio>=2.2,<3.0"
+pip install -r requirements.txt
+
+cp .env.example .env
 uvicorn backend.app.main:app --reload --port 8000
 ```
 
@@ -284,7 +287,7 @@ pip install -r requirements-ci.txt
 pytest --cov=backend --cov-report=term-missing
 ```
 
-- 15 tests de API + unidad, ~1 s, **sin torch ni FFmpeg** (motor `mock` y WAV generado con la librería estándar).
+- **22 tests** de API + unidad, ~3 s, **sin torch ni FFmpeg** (motor `mock` y WAV generado con la librería estándar).
 - CI: `.github/workflows/ci.yml` ejecuta `ruff check`, `ruff format --check` y `pytest` en cada push/PR a `main` y `develop`.
 
 ---
