@@ -9,9 +9,23 @@ from fastapi import APIRouter, Depends, Request
 
 from ....core.config import Settings
 from ....core.storage import JobStorage
-from ....schemas.audio import EngineInfo, HealthResponse, StorageInfo
+from ....schemas.audio import (
+    EngineInfo,
+    HealthResponse,
+    StorageInfo,
+    TranscriptionInfo,
+    TranslationInfo,
+)
 from ....services.audio_processor import AudioProcessor
-from ...deps import get_processor, get_settings_dep, get_storage
+from ....services.transcription_service import TranscriptionService
+from ....services.translation_service import TranslationService
+from ...deps import (
+    get_processor,
+    get_settings_dep,
+    get_storage,
+    get_transcription_service,
+    get_translation_service,
+)
 
 router = APIRouter(tags=["Sistema"])
 
@@ -21,9 +35,9 @@ router = APIRouter(tags=["Sistema"])
     response_model=HealthResponse,
     summary="Comprobación de estado del servidor",
     description=(
-        "Devuelve `status=ok` si el motor de separación está operativo y "
-        "`status=degraded` si falta Demucs/torch o FFmpeg. Pensado para "
-        "liveness/readiness probes de Docker o Kubernetes."
+        "Devuelve `status=ok` si los tres motores (separación, transcripción y "
+        "traducción) están operativos, y `status=degraded` si a alguno le faltan "
+        "dependencias o credenciales. Pensado para liveness/readiness probes."
     ),
 )
 def health(
@@ -31,17 +45,25 @@ def health(
     settings: Annotated[Settings, Depends(get_settings_dep)],
     storage: Annotated[JobStorage, Depends(get_storage)],
     processor: Annotated[AudioProcessor, Depends(get_processor)],
+    transcription: Annotated[TranscriptionService, Depends(get_transcription_service)],
+    translation: Annotated[TranslationService, Depends(get_translation_service)],
 ) -> HealthResponse:
-    """Estado del servidor, del motor de audio y del almacenamiento temporal."""
+    """Estado del servidor y de cada motor del pipeline."""
     engine = EngineInfo(**processor.describe())
+    transcription_info = TranscriptionInfo(**transcription.describe())
+    translation_info = TranslationInfo(**translation.describe())
     started_at: float = getattr(request.app.state, "started_at", time.perf_counter())
 
+    all_ready = engine.ready and transcription_info.ready and translation_info.ready
+
     return HealthResponse(
-        status="ok" if engine.ready else "degraded",
+        status="ok" if all_ready else "degraded",
         app=settings.app_name,
         version=settings.version,
         environment=settings.environment,
         uptime_seconds=round(time.perf_counter() - started_at, 2),
         engine=engine,
+        transcription=transcription_info,
+        translation=translation_info,
         storage=StorageInfo(**storage.stats()),
     )

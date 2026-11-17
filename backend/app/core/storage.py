@@ -62,7 +62,7 @@ class JobStorage:
     def create_job(self) -> str:
         """Crea el árbol de directorios de un trabajo nuevo y devuelve su id."""
         job_id = uuid.uuid4().hex
-        for sub in ("input", "work", "stems"):
+        for sub in ("input", "work", "stems", "transcripts"):
             (self._root / job_id / sub).mkdir(parents=True, exist_ok=True)
         logger.info("job creado id=%s", job_id)
         return job_id
@@ -87,6 +87,13 @@ class JobStorage:
 
     def stems_dir(self, job_id: str) -> Path:
         return self.job_dir(job_id) / "stems"
+
+    def transcripts_dir(self, job_id: str) -> Path:
+        return self.job_dir(job_id) / "transcripts"
+
+    def transcript_path(self, job_id: str) -> Path:
+        """Ruta del ``transcript.json`` persistido para un trabajo."""
+        return self.transcripts_dir(job_id) / "transcript.json"
 
     # ------------------------------------------------------------------
     # Escritura

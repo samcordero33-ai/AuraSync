@@ -107,6 +107,25 @@ class StorageInfo(BaseModel):
     free_disk_gb: float
 
 
+class TranscriptionInfo(BaseModel):
+    """Estado del motor de transcripción (WhisperX)."""
+
+    engine: str = Field(..., description="`whisperx` o `mock`.")
+    model: str
+    device: str
+    compute_type: str
+    align: bool = Field(..., description="Alineación fonética a nivel de palabra activada.")
+    ready: bool
+
+
+class TranslationInfo(BaseModel):
+    """Estado del servicio de traducción."""
+
+    provider: str = Field(..., description="Proveedor resuelto (`openai`, `deepl`, `marian`…).")
+    target_language: str
+    ready: bool
+
+
 class HealthResponse(BaseModel):
     """Respuesta de ``GET /health``."""
 
@@ -116,6 +135,8 @@ class HealthResponse(BaseModel):
     environment: str
     uptime_seconds: float
     engine: EngineInfo
+    transcription: TranscriptionInfo
+    translation: TranslationInfo
     storage: StorageInfo
 
 

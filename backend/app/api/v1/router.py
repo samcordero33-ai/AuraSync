@@ -2,10 +2,12 @@
 
 from fastapi import APIRouter
 
-from .endpoints import audio, health
+from .endpoints import audio, health, text, transcription
 
 api_router = APIRouter()
 api_router.include_router(audio.router)
+api_router.include_router(transcription.router)
+api_router.include_router(text.router)
 api_router.include_router(health.router)
 
 __all__ = ["api_router"]

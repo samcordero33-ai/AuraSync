@@ -19,6 +19,8 @@ from backend.tests.utils import make_tone_wav
 def client(tmp_path, monkeypatch) -> Iterator[TestClient]:
     """Cliente HTTP con un directorio de datos aislado y motor mock."""
     monkeypatch.setenv("AURASYNC_ENGINE", "mock")
+    monkeypatch.setenv("AURASYNC_TRANSCRIPTION_ENGINE", "mock")
+    monkeypatch.setenv("AURASYNC_TRANSLATION_PROVIDER", "passthrough")
     monkeypatch.setenv("AURASYNC_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("AURASYNC_LOG_LEVEL", "WARNING")
     get_settings.cache_clear()

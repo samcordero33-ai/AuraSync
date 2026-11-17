@@ -17,6 +17,17 @@ def test_health_returns_ok(client: TestClient) -> None:
     assert body["uptime_seconds"] >= 0
 
 
+def test_health_reports_pipeline_engines(client: TestClient) -> None:
+    body = client.get("/health").json()
+
+    assert body["transcription"]["engine"] == "mock"
+    assert body["transcription"]["ready"] is True
+    assert body["transcription"]["align"] is True
+    assert body["translation"]["provider"] == "passthrough"
+    assert body["translation"]["target_language"] == "es-419"
+    assert body["translation"]["ready"] is True
+
+
 def test_health_available_under_api_prefix(client: TestClient) -> None:
     assert client.get("/api/v1/health").status_code == 200
 

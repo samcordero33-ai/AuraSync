@@ -67,6 +67,32 @@ class Settings(BaseSettings):
     demucs_jobs: int = 0
     demucs_segment: int | None = None
 
+    # --- Transcripción (WhisperX) ---------------------------------------
+    #: ``whisperx`` ejecuta el modelo real; ``mock`` genera una transcripción
+    #: sintética determinista (CI y tests sin GPU ni descarga de pesos).
+    transcription_engine: Literal["whisperx", "mock"] = "whisperx"
+    whisper_model: str = "large-v3"
+    whisper_device: str = "auto"
+    whisper_compute_type: str = "auto"
+    whisper_batch_size: int = 16
+    whisper_language: str | None = None
+    whisper_align: bool = True
+    whisper_align_model: str | None = None
+
+    # --- Traducción adaptada al doblaje ---------------------------------
+    translation_provider: Literal["auto", "openai", "deepl", "marian", "passthrough"] = "auto"
+    translation_target_language: str = "es-419"
+    #: Caracteres por segundo de habla natural en español (referencia de doblaje).
+    translation_chars_per_second: float = 15.0
+    translation_max_speed_factor: float = 1.15
+    translation_timeout_seconds: float = 60.0
+    openai_api_key: str | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = "gpt-4o-mini"
+    deepl_api_key: str | None = None
+    deepl_base_url: str = "https://api-free.deepl.com"
+    marian_model: str = "Helsinki-NLP/opus-mt-en-es"
+
     # --- Red ------------------------------------------------------------
     cors_origins: tuple[str, ...] = ("*",)
     log_level: str = "INFO"

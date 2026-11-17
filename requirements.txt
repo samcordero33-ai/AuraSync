@@ -18,7 +18,20 @@ torch>=2.2,<3.0
 torchaudio>=2.2,<3.0
 demucs>=4.0.1,<5.0               # htdemucs / htdemucs_ft (state-of-the-art open source)
 
+# --- Transcripción con marcas de tiempo por palabra (Fase 2) ---------------
+# whisperx arrastra faster-whisper + ctranslate2 (inferencia), transformers
+# (modelos wav2vec2 de alineación), pyannote.audio (VAD/diarización) y nltk.
+whisperx>=3.3,<4.0
+transformers>=4.40,<5.0          # alineación fonética y MarianMT (traducción local)
+faster-whisper>=1.0,<2.0         # backend CTranslate2 de Whisper
+ctranslate2>=4.0,<5.0
+sentencepiece>=0.1.99            # tokenizadores de los modelos multilingües
+
+# --- Traducción (Fase 2) ---------------------------------------------------
+httpx>=0.27,<0.29                # clientes de OpenAI / DeepL
+sacremoses>=0.1.1                # tokenizador de MarianMT (proveedor local)
+
 # --- Análisis y E/S de audio ----------------------------------------------
 librosa>=0.10.2,<0.11            # análisis espectral, resampling, features
-numpy>=1.24,<2.0                 # demucs 4.x aún no es estable con numpy 2.x
+numpy>=1.24,<2.0                 # demucs 4.x y whisperx aún no son estables con numpy 2.x
 soundfile>=0.12,<0.14            # lectura/escritura WAV/FLAC vía libsndfile

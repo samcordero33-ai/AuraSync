@@ -68,3 +68,31 @@ class EngineUnavailableError(AuraSyncError):
 
     status_code = 503
     code = "engine_unavailable"
+
+
+class TranscriptionError(AuraSyncError):
+    """Fallo durante la transcripción o la alineación fonética."""
+
+    status_code = 422
+    code = "transcription_failed"
+
+
+class TranslationError(AuraSyncError):
+    """Fallo del proveedor de traducción (API externa o modelo local)."""
+
+    status_code = 502
+    code = "translation_failed"
+
+
+class TranscriptNotFoundError(AuraSyncError):
+    """No existe transcripción guardada para el trabajo indicado."""
+
+    status_code = 404
+    code = "transcript_not_found"
+
+
+class ForbiddenPathError(AuraSyncError):
+    """La ruta solicitada está fuera del directorio de datos permitido."""
+
+    status_code = 403
+    code = "forbidden_path"
