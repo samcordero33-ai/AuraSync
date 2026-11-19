@@ -91,6 +91,27 @@ class TranscriptNotFoundError(AuraSyncError):
     code = "transcript_not_found"
 
 
+class VoiceNotFoundError(AuraSyncError):
+    """El perfil de voz solicitado no está en el catálogo."""
+
+    status_code = 404
+    code = "voice_not_found"
+
+
+class VoiceConversionError(AuraSyncError):
+    """Fallo durante la conversión de voz (RVC o DSP)."""
+
+    status_code = 422
+    code = "voice_conversion_failed"
+
+
+class MixingError(AuraSyncError):
+    """Fallo al mezclar o masterizar las pistas."""
+
+    status_code = 422
+    code = "mixing_failed"
+
+
 class ForbiddenPathError(AuraSyncError):
     """La ruta solicitada está fuera del directorio de datos permitido."""
 

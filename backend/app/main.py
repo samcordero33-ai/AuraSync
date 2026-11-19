@@ -26,9 +26,12 @@ from .core.config import Settings, get_settings
 from .core.exceptions import AuraSyncError
 from .core.logging import configure_logging
 from .core.storage import JobStorage
+from .services.audio_mixer_service import AudioMixerService
 from .services.audio_processor import AudioProcessor
 from .services.transcription_service import TranscriptionService
 from .services.translation_service import TranslationService
+from .services.voice_conversion_service import VoiceConversionService
+from .services.voice_models import VoiceRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -49,23 +52,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         processor = AudioProcessor(app_settings)
         transcription = TranscriptionService(app_settings)
         translation = TranslationService(app_settings)
+        voices = VoiceRegistry(
+            app_settings.voice_models_dir, sample_rate=app_settings.voice_sample_rate
+        )
+        voice_conversion = VoiceConversionService(app_settings, voices)
+        mixer = AudioMixerService()
 
         app.state.settings = app_settings
         app.state.storage = storage
         app.state.processor = processor
         app.state.transcription = transcription
         app.state.translation = translation
+        app.state.voices = voices
+        app.state.voice_conversion = voice_conversion
+        app.state.mixer = mixer
         app.state.started_at = time.perf_counter()
 
         purged = storage.purge_expired()
         logger.info(
-            "%s v%s arrancado [env=%s, separación=%s, transcripción=%s, traducción=%s, data_dir=%s, purgados=%d]",
+            "%s v%s arrancado [env=%s, separación=%s, transcripción=%s, traducción=%s, "
+            "voz=%s, data_dir=%s, purgados=%d]",
             app_settings.app_name,
             app_settings.version,
             app_settings.environment,
             app_settings.engine,
             app_settings.transcription_engine,
             translation.describe()["provider"],
+            voice_conversion.describe()["engine"],
             storage.root,
             purged,
         )
@@ -81,6 +94,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "AURASYNC_TRANSCRIPTION_ENGINE=mock.",
                 app_settings.transcription_engine,
             )
+        if not voice_conversion.engine_ready():
+            logger.warning(
+                "Conversión de voz '%s' no operativa: /health responderá 'degraded'.",
+                voice_conversion.describe()["engine"],
+            )
 
         yield
 
@@ -93,7 +111,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Backend de **AuraSync**: doblaje, traducción y clonación de voz con IA.\n\n"
             "Fase 1 — gestión de archivos y separación de pistas (Demucs).\n\n"
             "Fase 2 — transcripción con marcas por palabra (WhisperX) y traducción "
-            "adaptada al español latinoamericano."
+            "adaptada al español latinoamericano.\n\n"
+            "Fase 3 — clonación/conversión de voz (RVC + F0) y mezcla final con el "
+            "instrumental."
         ),
         lifespan=lifespan,
         docs_url="/docs",

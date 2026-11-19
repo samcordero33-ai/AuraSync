@@ -62,7 +62,7 @@ class JobStorage:
     def create_job(self) -> str:
         """Crea el árbol de directorios de un trabajo nuevo y devuelve su id."""
         job_id = uuid.uuid4().hex
-        for sub in ("input", "work", "stems", "transcripts"):
+        for sub in ("input", "work", "stems", "transcripts", "converted", "mixes"):
             (self._root / job_id / sub).mkdir(parents=True, exist_ok=True)
         logger.info("job creado id=%s", job_id)
         return job_id
@@ -94,6 +94,30 @@ class JobStorage:
     def transcript_path(self, job_id: str) -> Path:
         """Ruta del ``transcript.json`` persistido para un trabajo."""
         return self.transcripts_dir(job_id) / "transcript.json"
+
+    def converted_dir(self, job_id: str) -> Path:
+        """Pistas vocales convertidas (Fase 3)."""
+        return self.job_dir(job_id) / "converted"
+
+    def converted_path(self, job_id: str) -> Path:
+        """WAV de la voz convertida con el perfil solicitado."""
+        return self.converted_dir(job_id) / "vocals_converted.wav"
+
+    def conversion_meta_path(self, job_id: str) -> Path:
+        """Metadatos de la última conversión (parámetros, F0, sincronía)."""
+        return self.converted_dir(job_id) / "conversion.json"
+
+    def mixes_dir(self, job_id: str) -> Path:
+        """Mezclas finales del trabajo."""
+        return self.job_dir(job_id) / "mixes"
+
+    def mix_path(self, job_id: str, extension: str = "wav") -> Path:
+        """Ruta de la mezcla final con la extensión indicada."""
+        return self.mixes_dir(job_id) / f"final_mix.{extension.lstrip('.')}"
+
+    def mix_meta_path(self, job_id: str) -> Path:
+        """Métricas de la última mezcla."""
+        return self.mixes_dir(job_id) / "mix.json"
 
     # ------------------------------------------------------------------
     # Escritura

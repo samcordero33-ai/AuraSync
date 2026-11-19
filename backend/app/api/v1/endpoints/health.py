@@ -12,19 +12,25 @@ from ....core.storage import JobStorage
 from ....schemas.audio import (
     EngineInfo,
     HealthResponse,
+    MixerInfo,
     StorageInfo,
     TranscriptionInfo,
     TranslationInfo,
+    VoiceInfo,
 )
+from ....services.audio_mixer_service import AudioMixerService
 from ....services.audio_processor import AudioProcessor
 from ....services.transcription_service import TranscriptionService
 from ....services.translation_service import TranslationService
+from ....services.voice_conversion_service import VoiceConversionService
 from ...deps import (
+    get_mixer,
     get_processor,
     get_settings_dep,
     get_storage,
     get_transcription_service,
     get_translation_service,
+    get_voice_conversion,
 )
 
 router = APIRouter(tags=["Sistema"])
@@ -35,9 +41,10 @@ router = APIRouter(tags=["Sistema"])
     response_model=HealthResponse,
     summary="Comprobación de estado del servidor",
     description=(
-        "Devuelve `status=ok` si los tres motores (separación, transcripción y "
-        "traducción) están operativos, y `status=degraded` si a alguno le faltan "
-        "dependencias o credenciales. Pensado para liveness/readiness probes."
+        "Devuelve `status=ok` si todos los motores (separación, transcripción, "
+        "traducción y conversión de voz) están operativos, y `status=degraded` si a "
+        "alguno le faltan dependencias o credenciales. Pensado para liveness/readiness "
+        "probes."
     ),
 )
 def health(
@@ -47,14 +54,20 @@ def health(
     processor: Annotated[AudioProcessor, Depends(get_processor)],
     transcription: Annotated[TranscriptionService, Depends(get_transcription_service)],
     translation: Annotated[TranslationService, Depends(get_translation_service)],
+    voice: Annotated[VoiceConversionService, Depends(get_voice_conversion)],
+    mixer: Annotated[AudioMixerService, Depends(get_mixer)],
 ) -> HealthResponse:
     """Estado del servidor y de cada motor del pipeline."""
     engine = EngineInfo(**processor.describe())
     transcription_info = TranscriptionInfo(**transcription.describe())
     translation_info = TranslationInfo(**translation.describe())
+    voice_info = VoiceInfo(**voice.describe())
+    mixer_info = MixerInfo(**mixer.describe())
     started_at: float = getattr(request.app.state, "started_at", time.perf_counter())
 
-    all_ready = engine.ready and transcription_info.ready and translation_info.ready
+    all_ready = (
+        engine.ready and transcription_info.ready and translation_info.ready and voice_info.ready
+    )
 
     return HealthResponse(
         status="ok" if all_ready else "degraded",
@@ -65,5 +78,7 @@ def health(
         engine=engine,
         transcription=transcription_info,
         translation=translation_info,
+        voice=voice_info,
+        mixer=mixer_info,
         storage=StorageInfo(**storage.stats()),
     )

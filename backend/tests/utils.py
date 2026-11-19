@@ -7,6 +7,8 @@ import math
 import struct
 import wave
 
+import numpy as np
+
 
 def make_tone_wav(seconds: float = 1.0, rate: int = 44_100, freq: float = 440.0) -> bytes:
     """Genera un WAV mono PCM 16 bits con un tono senoidal.
@@ -26,3 +28,53 @@ def make_tone_wav(seconds: float = 1.0, rate: int = 44_100, freq: float = 440.0)
         handle.setframerate(rate)
         handle.writeframes(bytes(frames))
     return buffer.getvalue()
+
+
+def make_voiced_signal(
+    seconds: float = 2.0,
+    f0: float = 120.0,
+    *,
+    sample_rate: int = 44_100,
+    harmonics: int = 30,
+    formant_hz: float = 700.0,
+) -> np.ndarray:
+    """Señal pseudo-vocal: tren de armónicos con un pico formántico.
+
+    Sirve para los tests de F0 y de conversión: tiene una periodicidad clara (F0
+    medible) y un espectro con forma, así que el warping de formantes y la
+    ecualización de timbre tienen algo sobre lo que actuar.
+    """
+    import numpy as np
+
+    time = np.arange(int(seconds * sample_rate)) / sample_rate
+    signal = np.zeros_like(time)
+    for harmonic in range(1, harmonics + 1):
+        frequency = harmonic * f0
+        if frequency >= sample_rate / 2:
+            break
+        envelope = 1.0 / harmonic + 2.0 * np.exp(-(((frequency - formant_hz) / 250.0) ** 2))
+        signal += envelope * np.sin(2 * np.pi * frequency * time)
+    peak = float(np.max(np.abs(signal))) or 1.0
+    return (0.3 * signal / peak).astype(np.float32)
+
+
+def make_voiced_clip(seconds: float = 2.0, f0: float = 120.0, **kwargs):
+    """``AudioClip`` con la señal pseudo-vocal de :func:`make_voiced_signal`."""
+    from backend.app.services.audio_io import AudioClip
+
+    sample_rate = kwargs.pop("sample_rate", 44_100)
+    return AudioClip(
+        samples=make_voiced_signal(seconds, f0, sample_rate=sample_rate, **kwargs),
+        sample_rate=sample_rate,
+    )
+
+
+def write_voiced_wav(path, seconds: float = 2.0, f0: float = 120.0, **kwargs):
+    """Escribe un WAV con la señal pseudo-vocal y devuelve la ruta."""
+    from pathlib import Path
+
+    from backend.app.services.audio_io import save_audio
+
+    target = Path(path)
+    save_audio(target, make_voiced_clip(seconds, f0, **kwargs))
+    return target

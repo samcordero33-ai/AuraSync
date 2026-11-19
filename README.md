@@ -5,6 +5,8 @@ Backend de **doblaje, traducción y clonación de voz con IA de alta fidelidad**
 > **Fase 1** — estructura del repositorio, API de archivos y separación de pistas (Demucs).
 > **Fase 2** — transcripción con marcas de tiempo **por palabra** (WhisperX) y
 > traducción adaptada al **español latinoamericano** con ajuste de duración.
+> **Fase 3** — **conversión de voz** Speech-to-Speech (RVC + curva de F0) y
+> **mezcla/masterización** final con el instrumental.
 
 ---
 
@@ -17,11 +19,13 @@ Backend de **doblaje, traducción y clonación de voz con IA de alta fidelidad**
 5. [Pipeline completo](#pipeline-completo)
 6. [API](#api)
 7. [Traducción adaptativa](#traducción-adaptativa)
-8. [Configuración](#configuración)
-9. [Calidad de los modelos](#calidad-de-los-modelos)
-10. [Tests](#tests)
-11. [Docker](#docker)
-12. [Roadmap](#roadmap)
+8. [Conversión de voz](#conversión-de-voz)
+9. [Mezcla y masterización](#mezcla-y-masterización)
+10. [Configuración](#configuración)
+11. [Calidad de los modelos](#calidad-de-los-modelos)
+12. [Tests](#tests)
+13. [Docker](#docker)
+14. [Roadmap](#roadmap)
 
 ---
 
@@ -43,8 +47,15 @@ Backend de **doblaje, traducción y clonación de voz con IA de alta fidelidad**
                     │     + ajuste        normalización + encaje   │    mismos intervalos
                     └──────────────────────────────────────────────┘
                                         │
-                                        ▼
-                             (Fase 4) clonación de voz + mezcla final
+                    ┌──────────────────────────────────────────────┐
+                    │  4. CONVERSIÓN      RVC + F0 (RMVPE/CREPE)   │──▶ vocals_converted.wav
+                    │     de voz          o backend DSP            │    (misma duración)
+                    └──────────────────────────────────────────────┘
+                                        │
+                    ┌──────────────────────────────────────────────┐
+                    │  5. MEZCLA          EQ + de-esser + ducking  │──▶ final_mix.wav
+                    │     y máster        LUFS + limitador         │    (−16 LUFS, −1 dBFS)
+                    └──────────────────────────────────────────────┘
 ```
 
 Capas del backend:
@@ -52,10 +63,11 @@ Capas del backend:
 ```
 Cliente ──HTTP──▶ FastAPI (routers /api/v1)
                      │
-                     ├─ core/       configuración · errores · logging · storage temporal
-                     ├─ schemas/    contratos Pydantic (audio, transcription)
+                     ├─ core/       configuración · errores · logging · storage · paths
+                     ├─ schemas/    contratos Pydantic (audio, transcription, voice)
                      └─ services/   audio_processor · transcription_service · translation_service
-                                    └─ timeline.py (utilidades de marcas temporales)
+                                    voice_conversion_service · audio_mixer_service
+                                    └─ audio_io · f0 · voice_analysis · voice_models · timeline
 ```
 
 Decisiones de diseño clave:
@@ -69,6 +81,10 @@ Decisiones de diseño clave:
 | **Proveedor de traducción enchufable** | LLM para modismos, DeepL para coste/velocidad, MarianMT para 100 % offline: misma lógica de encaje temporal. |
 | **`job_id` opaco + validación por regex** | Aísla cada trabajo en su directorio e impide *path traversal*. |
 | **Motores `mock` conmutables** | CI y demos sin GPU con el flujo HTTP idéntico al real. |
+| **Backends de voz intercambiables (`rvc`/`dsp`)** | RVC da la máxima similitud, pero exige `fairseq` (no instalable en Python 3.11+) y pesos. El backend DSP garantiza que el pipeline funcione siempre, sin GPU. |
+| **F0 antes que timbre** | Sin curva de tono no hay entonación ni emoción: se extrae con RMVPE → CREPE → PYIN → autocorrelación, y se suaviza con `filter_radius`. |
+| **La duración es intocable** | La conversión nunca estira el audio: se ajusta al número exacto de muestras y se mide el desfase por segmento (`max_offset_error_ms`). |
+| **Masterizar en LUFS, no en pico** | Dos mezclas con el mismo pico pueden diferir 10 dB de sonoridad percibida; el objetivo se fija con ITU-R BS.1770-4. |
 
 ---
 
@@ -88,24 +104,36 @@ aurasync/
 │   │   │           ├── audio.py          # upload · separate · download · delete
 │   │   │           ├── transcription.py  # ★ POST /audio/transcribe
 │   │   │           ├── text.py           # ★ POST /text/translate
+│   │   │           ├── voice.py          # ★ POST /voice/convert · perfiles
+│   │   │           ├── mix.py            # ★ POST /audio/mix
 │   │   │           └── health.py
-│   │   ├── core/                    # config · exceptions · logging · storage
+│   │   ├── core/                    # config · exceptions · logging · storage · paths
 │   │   ├── schemas/
 │   │   │   ├── audio.py
-│   │   │   └── transcription.py     # ★ WordTimestamp · TranscriptSegment · DTOs
+│   │   │   ├── transcription.py     # ★ WordTimestamp · TranscriptSegment · DTOs
+│   │   │   └── voice.py             # ★ DTOs de conversión y mezcla
 │   │   └── services/
 │   │       ├── audio_processor.py       # ★ Demucs (Fase 1)
 │   │       ├── transcription_service.py # ★ WhisperX + alineación (Fase 2)
 │   │       ├── translation_providers.py # ★ OpenAI · DeepL · MarianMT · passthrough
 │   │       ├── translation_service.py   # ★ normalización es-419 + encaje temporal
+│   │       ├── voice_conversion_service.py # ★ RVC/DSP + sincronía (Fase 3)
+│   │       ├── audio_mixer_service.py   # ★ mezcla + LUFS + limitador (Fase 3)
+│   │       ├── voice_models.py          # ★ catálogo de perfiles + índice vectorial
+│   │       ├── voice_analysis.py        # ★ formantes (LPC) · timbre (LTAS) · warping
+│   │       ├── f0.py                    # ★ curva de tono (RMVPE/CREPE/PYIN/DSP)
+│   │       ├── audio_io.py              # ★ E/S de audio unificada
 │   │       └── timeline.py              # utilidades de marcas por palabra
-│   └── tests/                       # 64 tests (motores mock, sin torch)
+│   └── tests/                       # 158 tests (motores mock, sin torch)
+├── models/voices/                   # perfiles: voices.json · *.pth · *.index · referencias
 ├── scripts/
 │   ├── smoke_test.py                # E2E: subida → separación → transcripción → traducción
+│   ├── dubbing_pipeline.py          # ★ E2E completo: + conversión de voz + mezcla
 │   ├── separate_local.py            # separación sin API
 │   └── make_test_tone.py
 ├── Dockerfile · docker-compose.yml · Makefile · pyproject.toml · .env.example
-├── requirements.txt                 # runtime (torch + demucs + whisperx)
+├── requirements.txt                 # runtime (torch + demucs + whisperx + faiss)
+├── requirements-rvc.txt             # extra opcional: runtime neuronal de RVC
 ├── requirements-ci.txt              # ligero: API + pytest + ruff (sin torch)
 └── requirements-dev.txt
 ```
@@ -170,12 +198,22 @@ curl -s -X POST localhost:8000/api/v1/audio/transcribe \
 # 4. traducir al español latino respetando los tiempos
 curl -s -X POST localhost:8000/api/v1/text/translate \
      -H "Content-Type: application/json" -d "{\"transcription\": $(cat transcript.json)}" > traduccion.json
+
+# 5. convertir la voz al perfil de destino (clonación Speech-to-Speech)
+curl -s -X POST localhost:8000/api/v1/voice/convert \
+     -H "Content-Type: application/json" \
+     -d "{\"job_id\":\"$JOB\",\"voice_id\":\"narrador\",\"pitch_shift\":0}" | jq '.download_url'
+
+# 6. mezclar la voz clonada con el instrumental y masterizar
+curl -s -X POST localhost:8000/api/v1/audio/mix \
+     -H "Content-Type: application/json" -d "{\"job_id\":\"$JOB\"}" | jq '{lufs, peak_dbfs}'
 ```
 
-O todo de una vez con el *smoke test*:
+O todo de una vez:
 
 ```bash
-python scripts/smoke_test.py --file entrevista.mp4 --transcribe
+python scripts/smoke_test.py --file entrevista.mp4 --transcribe   # fases 1-2
+python scripts/dubbing_pipeline.py --file entrevista.mp4 --voice narrador   # fases 1-3
 ```
 
 ---
@@ -194,13 +232,16 @@ Base: `http://127.0.0.1:8000` · Documentación interactiva: `/docs`
   "engine":        { "engine": "demucs", "model": "htdemucs", "device": "cuda", "ready": true, "ffmpeg": true, "ffprobe": true },
   "transcription": { "engine": "whisperx", "model": "large-v3", "device": "cuda", "compute_type": "float16", "align": true, "ready": true },
   "translation":   { "provider": "openai", "target_language": "es-419", "ready": true },
+  "voice":         { "engine": "rvc", "device": "cuda:0", "f0_method": "rmvpe", "profiles": 4, "rvc_models": 3, "index_backend": "faiss", "ready": true },
+  "mixer":         { "ready": true, "default_target_lufs": -16.0, "limiter": true, "loudness_standard": "ITU-R BS.1770-4" },
   "storage":       { "data_dir": "/tmp/aurasync", "active_jobs": 0, "free_disk_gb": 41.2 }
 }
 ```
 
-`status` es `ok` solo si los **tres** motores están operativos; si falta Demucs,
-WhisperX o la clave del proveedor de traducción, pasa a `degraded` (el servicio
-sigue vivo y responde). También disponible en `/api/v1/health`.
+`status` es `ok` solo si los **cuatro** motores están operativos; si falta Demucs,
+WhisperX, la clave del proveedor de traducción o el backend de conversión de voz,
+pasa a `degraded` (el servicio sigue vivo y responde). También disponible en
+`/api/v1/health`.
 
 ### `POST /api/v1/audio/upload`
 
@@ -312,6 +353,102 @@ curl -X POST localhost:8000/api/v1/text/translate \
 }
 ```
 
+### `POST /api/v1/voice/convert` ★ Fase 3
+
+Convierte la pista vocal a la voz de un perfil **sin pasar por texto**: conserva
+entonación, ritmo y duración. Acepta `job_id` (recomendado) o `path` dentro de
+`AURASYNC_DATA_DIR`.
+
+```bash
+curl -X POST localhost:8000/api/v1/voice/convert \
+     -H "Content-Type: application/json" \
+     -d '{
+           "job_id": "6f1c2a9b…",
+           "voice_id": "narrador",
+           "pitch_shift": 0,
+           "index_rate": 0.75,
+           "filter_radius": 3,
+           "rms_mix_rate": 0.25,
+           "protect": 0.33,
+           "f0_method": "rmvpe"
+         }'
+```
+
+```json
+{
+  "job_id": "6f1c2a9b…",
+  "voice_id": "narrador",
+  "engine": "rvc",
+  "device": "cuda:0",
+  "f0_method": "rmvpe",
+  "source_path": "/tmp/aurasync/6f1c…/stems/vocals.wav",
+  "output_path": "/tmp/aurasync/6f1c…/converted/vocals_converted.wav",
+  "download_url": "/api/v1/voice/jobs/6f1c…/converted",
+  "sample_rate": 44100,
+  "channels": 1,
+  "duration_ms": 63400,
+  "processing_seconds": 9.8,
+  "realtime_factor": 0.155,
+  "pitch_semitones_applied": 0.0,
+  "formant_ratio_applied": 1.0,
+  "source_f0": { "method": "rmvpe", "median_hz": 118.4, "voiced_ratio": 0.62, "std_hz": 21.7 },
+  "target_f0_median_hz": 118.4,
+  "segments_processed": 0,
+  "max_offset_error_ms": 0.0,
+  "params": { "index_rate": 0.75, "filter_radius": 3, "rms_mix_rate": 0.25 },
+  "warnings": []
+}
+```
+
+| Campo | Efecto |
+|---|---|
+| `pitch_shift` | Semitonos de desplazamiento de tono (−24…+24). |
+| `index_rate` | Peso de la búsqueda vectorial en el índice del hablante (0 = solo el modelo, 1 = solo el catálogo). |
+| `filter_radius` | Radio del filtro de mediana sobre la curva de F0: quita saltos de octava sin comerse los ataques. |
+| `rms_mix_rate` | Mezcla entre la envolvente de volumen original y la del modelo (0 = dinámica del actor de voz). |
+| `protect` | Protege consonantes sordas del warping de formantes (0…0.5). |
+| `formant_shift` | Mueve los formantes en semitonos, independiente de la F0. |
+| `split_by_segment` | Procesa ventana a ventana con *crossfade* (útil para no tocar respiraciones). |
+
+### `GET|POST /api/v1/voice/profiles` ★ Fase 3
+
+`GET` lista el catálogo con F0, formantes y bandas de timbre de cada perfil
+(`?compare_to=<voice_id>` añade la distancia de timbre). `POST` crea un perfil a
+partir de un audio de referencia (clonar por muestra, sin entrenar nada):
+
+```bash
+curl -X POST localhost:8000/api/v1/voice/profiles \
+     -H "Content-Type: application/json" \
+     -d '{"voice_id":"narrador","reference_path":"/tmp/aurasync/muestra.wav","name":"Narrador"}'
+```
+
+### `POST /api/v1/audio/mix` ★ Fase 3
+
+Mezcla la voz (convertida si existe) con el instrumental y masteriza.
+
+```bash
+curl -X POST localhost:8000/api/v1/audio/mix \
+     -H "Content-Type: application/json" \
+     -d '{"job_id":"6f1c2a9b…","target_lufs":-16,"ducking_db":3,"output_format":"wav"}'
+```
+
+```json
+{
+  "output_path": "/tmp/aurasync/6f1c…/mixes/final_mix.wav",
+  "download_url": "/api/v1/audio/jobs/6f1c…/mix",
+  "sample_rate": 44100,
+  "channels": 2,
+  "duration_ms": 63400,
+  "lufs": -16.01,
+  "peak_dbfs": -1.0,
+  "loudness_gain_db": 2.4,
+  "limiter_reduction_db": 1.8,
+  "ducking_applied_db": 2.7,
+  "vocal":        { "peak_dbfs": -3.1, "rms_dbfs": -18.0, "lufs": -17.6 },
+  "instrumental": { "peak_dbfs": -6.2, "rms_dbfs": -21.4, "lufs": -20.1 }
+}
+```
+
 ### Endpoints auxiliares
 
 | Método | Ruta | Descripción |
@@ -319,6 +456,10 @@ curl -X POST localhost:8000/api/v1/text/translate \
 | `GET` | `/api/v1/audio/jobs/{job_id}` | Estado del trabajo y pistas disponibles |
 | `GET` | `/api/v1/audio/jobs/{job_id}/stems/{vocals\|instrumental}` | Descarga el WAV |
 | `GET` | `/api/v1/audio/jobs/{job_id}/transcript` | Recupera la transcripción guardada |
+| `GET` | `/api/v1/voice/jobs/{job_id}/converted` | Descarga la voz clonada (WAV) |
+| `GET` | `/api/v1/voice/jobs/{job_id}/conversion` | Parámetros, F0 y sincronía de la conversión |
+| `GET` | `/api/v1/audio/jobs/{job_id}/mix` | Descarga el máster final (WAV/MP3) |
+| `GET` | `/api/v1/audio/jobs/{job_id}/mix/metadata` | Métricas de la mezcla (LUFS, pico, ducking) |
 | `DELETE` | `/api/v1/audio/jobs/{job_id}` | Borra el trabajo y sus archivos |
 
 ### Errores
@@ -329,14 +470,14 @@ curl -X POST localhost:8000/api/v1/text/translate \
 
 | HTTP | `code` | Cuándo |
 |---|---|---|
-| 400 | `invalid_payload` | Archivo vacío |
+| 400 | `invalid_payload` | Archivo vacío o ruta de referencia inválida |
 | 403 | `forbidden_path` | `path` fuera de `AURASYNC_DATA_DIR` |
-| 404 | `job_not_found` / `transcript_not_found` | Trabajo, pista o transcripción inexistente |
+| 404 | `job_not_found` / `transcript_not_found` / `voice_not_found` | Trabajo, pista, transcripción o perfil inexistente |
 | 413 | `payload_too_large` | Supera `AURASYNC_MAX_UPLOAD_SIZE_MB` |
 | 415 | `unsupported_media_type` | Extensión no permitida |
-| 422 | `audio_processing_failed` / `transcription_failed` / `validation_error` | Fallo de FFmpeg, Demucs, WhisperX o contrato inválido |
+| 422 | `audio_processing_failed` / `transcription_failed` / `voice_conversion_failed` / `mixing_failed` / `validation_error` | Fallo de FFmpeg, Demucs, WhisperX, conversión, mezcla o contrato inválido |
 | 502 | `translation_failed` | Fallo del proveedor de traducción |
-| 503 | `engine_unavailable` | Demucs/WhisperX no instalados |
+| 503 | `engine_unavailable` | Demucs, WhisperX o el runtime de RVC no están instalados |
 
 ---
 
@@ -383,6 +524,119 @@ Proveedores disponibles (`AURASYNC_TRANSLATION_PROVIDER`):
 
 ---
 
+## Conversión de voz
+
+El objetivo no es leer un texto con un TTS, sino **imitar la voz de otra persona
+diciendo lo que ya se grabó**. Eso conserva la interpretación: pausas, énfasis,
+risas, respiración. Es la diferencia entre un doblaje que se cree y uno que suena
+a GPS.
+
+### Backends
+
+| Backend | Qué hace | Requiere |
+|---|---|---|
+| `rvc` | Red neuronal *Retrieval-based Voice Conversion*: convierte el timbre manteniendo el contenido lingüístico | `requirements-rvc.txt` + `.pth` por perfil (+ `.index` opcional) |
+| `dsp` | Conversión por procesado de señal: *pitch shift* con vocoder de fase, warping de formantes por cepstrum y EQ de largo plazo hacia el vector de timbre | Solo `librosa`/`scipy` (siempre disponible) |
+| `mock` | Copia identidad | Nada (CI) |
+
+`AURASYNC_VOICE_ENGINE=auto` (default) usa `rvc` si el runtime y el checkpoint
+existen y, si no, cae a `dsp` añadiendo un aviso en la respuesta. Con
+`AURASYNC_RVC_FALLBACK_TO_DSP=false` devuelve `503` en su lugar.
+
+> **Por qué existe el backend DSP.** `fairseq` —dependencia de RVC— no publica
+> wheels para Python 3.11+ ni convive con `numpy≥2`. Sin un camino alternativo, el
+> endpoint sería inutilizable en la mayoría de entornos. El backend DSP no suena
+> como una red neuronal, pero produce una conversión real (medible: mueve la F0 y
+> el espectro) y mantiene el contrato y la sincronía idénticos.
+
+### Curva de tono (F0)
+
+| Método | Motor | Precisión | Disponibilidad |
+|---|---|---|---|
+| `rmvpe` | Red neuronal (la de RVC) | Muy alta, también en voz susurrada | `rmvpe` + `rmvpe.pt` |
+| `crepe` | Red neuronal CREPE *full* | Alta, robusta en voz cantada | `torchcrepe` |
+| `pyin` | Probabilístico con HMM | Buena en habla limpia | `librosa` |
+| `dsp` | YIN (diferencia normalizada acumulada) | Justa en voz limpia; falla con ruido o banda telefónica | `numpy` |
+
+`auto` degrada en ese orden y el método **realmente usado** se devuelve en
+`f0_method` (la API nunca miente sobre lo que ejecutó). La curva se muestrea a
+10 ms y se suaviza con un filtro de mediana de radio `filter_radius`, que elimina
+saltos de octava sin comerse los ataques de consonante.
+
+> `dsp` existe para que el pipeline funcione sin dependencias, no para producción:
+> YIN necesita periodicidad clara y en audio telefónico o con música residual
+> puede equivocarse de octava. Si la pista tiene menos de un 30 % de tramas
+> sonoras, el servicio **omite** el ajuste automático de F0 al perfil (y lo avisa)
+> en lugar de aplicar un desplazamiento calculado sobre una mediana dudosa.
+
+### Sincronía con el doblaje
+
+La conversión **no cambia la duración**: la salida se ajusta al número exacto de
+muestras de la entrada. Además, si se envían segmentos (o `use_transcript=true`
+para tomarlos del `transcript.json` de la Fase 2), se mide el desfase real por
+segmento correlacionando envolventes de energía a 10 ms en una ventana de ±150 ms
+y se devuelve en `max_offset_error_ms`. Un valor distinto de 0 indica que algo
+estiró el audio: es la comprobación que evita desincronizaciones en el montaje.
+
+### Perfiles de voz
+
+```
+models/voices/
+├── voices.json          # manifiesto (recomendado en producción)
+├── narrador.pth         # checkpoint RVC
+├── narrador.index       # índice FAISS del hablante (opcional)
+├── narrador.profile.json# análisis cacheado (F0, formantes, timbre)
+└── referencia.wav       # audio de referencia (opcional)
+```
+
+```json
+{
+  "voices": [
+    {
+      "id": "narrador",
+      "name": "Narrador ES",
+      "description": "Voz masculina, tono medio",
+      "model": "narrador.pth",
+      "index": "narrador.index",
+      "reference": "referencia.wav"
+    }
+  ]
+}
+```
+
+Sin manifiesto, cualquier `.pth` del directorio se registra por su nombre. Y con
+`POST /voice/profiles` (o `reference_path` en la conversión) se crea un perfil
+analizando una muestra: F0 mediana, formantes por LPC y vector LTAS de 40 bandas.
+Ese vector es el que indexa el catálogo (`faiss` si está instalado, `numpy` si no)
+para que `voice_id="auto"` elija el timbre más parecido al de origen.
+
+---
+
+## Mezcla y masterización
+
+Cadena aplicada por `POST /audio/mix`:
+
+| Etapa | Procesado | Por qué |
+|---|---|---|
+| 1. Voz | Paso alto 80 Hz, de-esser 4-9 kHz, presencia +1,5 dB @3 kHz, aire +1 dB @10 kHz | Quita retumbe y sala; las sibilantes del español latino son duras |
+| 2. Fondo | Paso alto 30 Hz, nivelación a −20 dBFS RMS | Elimina rumble sin adelgazar la música |
+| 3. Ducking | −3 dB en el fondo cuando hay voz (ataque 40 ms, liberación 300 ms) | Sin esto el diálogo pelea con la música |
+| 4. Suma | Voz a −18 dBFS RMS + fondo, con ganancias de equilibrio | Niveles predecibles sea cual sea el origen |
+| 5. Sonoridad | Normalización a `target_lufs` (ITU-R BS.1770-4, con puertas) | El pico no mide lo que se percibe |
+| 6. Limitador | Techo `ceiling_dbfs`, *lookahead* 5 ms, liberación 80 ms | Que ningún transitorio sature al codificar AAC/MP3 |
+
+Los filtros de ecualización son biquads RBJ aplicados en fase cero
+(`sosfiltfilt`); el de-esser, el ducking y el limitador son causales a propósito,
+porque deben comportarse como un compresor real y no como un filtro ideal.
+
+La medición de sonoridad implementa la norma completa —K-weighting derivado por
+transformada bilineal para la frecuencia de trabajo, bloques de 400 ms al 75 % de
+solape, puerta absoluta a −70 LUFS y relativa a −10 LU— en lugar de una
+aproximación RMS: así el número es comparable con lo que reportan las plataformas.
+Un seno de 1 kHz a −20 dBFS mide −23,0 LUFS, que es el valor de referencia.
+
+---
+
 ## Configuración
 
 Todas las variables llevan el prefijo `AURASYNC_` (ver `.env.example`).
@@ -411,6 +665,28 @@ Todas las variables llevan el prefijo `AURASYNC_` (ver `.env.example`).
 | `AURASYNC_OPENAI_API_KEY` / `_MODEL` | — / `gpt-4o-mini` | Proveedor LLM |
 | `AURASYNC_DEEPL_API_KEY` | — | Proveedor DeepL |
 | `AURASYNC_MARIAN_MODEL` | `Helsinki-NLP/opus-mt-en-es` | Modelo local |
+| `AURASYNC_VOICE_ENGINE` | `auto` | `auto` \| `rvc` \| `dsp` \| `mock` |
+| `AURASYNC_VOICE_MODELS_DIR` | `models/voices` | Catálogo de perfiles de voz |
+| `AURASYNC_VOICE_SAMPLE_RATE` | `44100` | Frecuencia de trabajo de la conversión |
+| `AURASYNC_RVC_DEVICE` | `auto` | `auto` \| `cpu` \| `cuda:0` \| `mps` |
+| `AURASYNC_RVC_F0_METHOD` | `rmvpe` | `rmvpe` \| `crepe` \| `pyin` \| `dsp` \| `auto` |
+| `AURASYNC_RMVPE_MODEL` | *(vacío)* | Ruta al checkpoint `rmvpe.pt` |
+| `AURASYNC_RVC_INDEX_RATE` | `0.75` | Peso de la búsqueda vectorial (0-1) |
+| `AURASYNC_RVC_FILTER_RADIUS` | `3` | Filtro de mediana sobre la curva de F0 (0-7) |
+| `AURASYNC_RVC_RMS_MIX_RATE` | `0.25` | Mezcla de envolvente original vs. modelo |
+| `AURASYNC_RVC_PROTECT` | `0.33` | Protección de consonantes sordas |
+| `AURASYNC_RVC_FALLBACK_TO_DSP` | `true` | Degradar a DSP si falta el runtime de RVC |
+| `AURASYNC_VOICE_MAX_MATCH_SEMITONES` | `6` | Límite del ajuste automático de F0 al perfil |
+| `AURASYNC_VOICE_SEGMENT_PAD_MS` / `_CROSSFADE_MS` | `120` / `30` | Contexto y fundido al procesar por segmentos |
+| `AURASYNC_MIX_SAMPLE_RATE` | `44100` | Frecuencia del máster |
+| `AURASYNC_MIX_TARGET_LUFS` | `-16` | Sonoridad objetivo (−14 para vídeo, −16 para podcast) |
+| `AURASYNC_MIX_CEILING_DBFS` | `-1` | Techo de pico |
+| `AURASYNC_MIX_VOCAL_GAIN_DB` / `_INSTRUMENTAL_GAIN_DB` | `0` / `-3` | Equilibrio voz/fondo |
+| `AURASYNC_MIX_DUCKING_DB` | `3` | Reducción del fondo cuando hay voz |
+| `AURASYNC_MIX_VOCAL_HIGHPASS_HZ` / `_INSTRUMENTAL_HIGHPASS_HZ` | `80` / `30` | Paso alto por pista |
+| `AURASYNC_MIX_PRESENCE_DB` / `_AIR_DB` | `1.5` / `1.0` | Realces de presencia y aire |
+| `AURASYNC_MIX_DEESSER` | `true` | Control de sibilantes |
+| `AURASYNC_MIX_OUTPUT_FORMAT` | `wav` | `wav` (máster) \| `mp3` (revisión) |
 | `AURASYNC_CORS_ORIGINS` | `*` | Orígenes permitidos (coma-separados) |
 
 ---
@@ -441,6 +717,23 @@ convierte los tiempos por segmento en tiempos por palabra con precisión de
 ~20-50 ms. En palabras muy cortas o con ruido, el token puede no alinearse: se
 interpola entre las anclas vecinas en lugar de dejar huecos.
 
+**Conversión de voz**
+
+| Backend | Similitud de timbre | Velocidad (CPU) | Uso |
+|---|---|---|---|
+| `rvc` (GPU) | Muy alta | ~0,15× tiempo real | Producción |
+| `rvc` (CPU) | Muy alta | ~1-2× tiempo real | Pruebas sin GPU |
+| `dsp` | Media (F0, formantes y EQ espectral) | ~0,2× tiempo real tras el primer uso | Desarrollo, CI, entornos sin `fairseq` |
+
+El primer uso de `dsp` incluye la carga perezosa de `librosa` (≈ 1,8 s); después
+el coste real del procesado es de ~0,6 s por cada 3 s de audio.
+
+**Mezcla**
+
+La sonoridad se mide con la norma completa, así que `-16 LUFS` aquí es el mismo
+`-16 LUFS` que reporta cualquier verificador. Referencias habituales: −14 LUFS
+(YouTube/Spotify), −16 LUFS (podcast estéreo), −23 LUFS (EBU R128 broadcast).
+
 ---
 
 ## Tests
@@ -450,11 +743,16 @@ pip install -r requirements-ci.txt
 pytest --cov=backend --cov-report=term-missing
 ```
 
-- **64 tests** (~4 s) sin torch, sin WhisperX y sin FFmpeg: motores `mock`, WAV
-  generado con la librería estándar y proveedor de traducción `passthrough`.
-- Cubren: API de audio, transcripción y traducción por HTTP, normalización
-  léxica, condensación, encaje temporal, interpolación de marcas, monotonía,
-  rechazo de *path traversal* y estado de `/health`.
+- **158 tests** (~35 s) sin torch, sin WhisperX y sin pesos de RVC: motores
+  `mock`/`dsp`, audio sintético generado en el propio test y proveedor de
+  traducción `passthrough`.
+- Cubren: API de audio, transcripción, traducción, conversión de voz y mezcla por
+  HTTP; normalización léxica y encaje temporal; interpolación y monotonía de
+  marcas; extracción de F0 y suavizado; formantes, timbre y warping espectral;
+  catálogo de perfiles e índice vectorial (con respaldo numpy); adaptador de RVC
+  con un runtime simulado (mapeo de parámetros); preservación de duración y
+  desfase por segmento; sonoridad LUFS, limitador y ducking; rechazo de *path
+  traversal*; y estado de `/health`.
 - CI: `.github/workflows/ci.yml` ejecuta `ruff check`, `ruff format --check` y
   `pytest` en cada push/PR a `main` y `develop`.
 
@@ -480,9 +778,10 @@ monta un volumen en `~/.cache/huggingface` para no repetir la descarga.
 
 - [x] **Fase 1** — Estructura del repo, API de archivos, separación de pistas (Demucs), CI.
 - [x] **Fase 2** — Transcripción con marcas por palabra (WhisperX) y traducción adaptada al español latino.
-- [ ] **Fase 3** — Cola asíncrona (Celery + Redis), progreso por WebSocket, caché por `sha256`.
-- [ ] **Fase 4** — Clonación de voz (XTTS-v2 / RVC) y *re-doblaje* con mezcla final.
-- [ ] **Fase 5** — Exportación SRT/VTT, frontend, autenticación, cuotas y almacenamiento S3.
+- [x] **Fase 3** — Conversión de voz Speech-to-Speech (RVC + F0) y mezcla/masterización final.
+- [ ] **Fase 4** — Cola asíncrona (Celery + Redis) con progreso por WebSocket y caché por `sha256`.
+- [ ] **Fase 5** — *Re-doblaje* con TTS: sintetizar el texto traducido y sustituir la voz por segmento.
+- [ ] **Fase 6** — Exportación SRT/VTT, frontend, autenticación, cuotas y almacenamiento S3.
 
 ---
 

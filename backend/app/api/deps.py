@@ -10,9 +10,12 @@ from fastapi import Request
 
 from ..core.config import Settings
 from ..core.storage import JobStorage
+from ..services.audio_mixer_service import AudioMixerService
 from ..services.audio_processor import AudioProcessor
 from ..services.transcription_service import TranscriptionService
 from ..services.translation_service import TranslationService
+from ..services.voice_conversion_service import VoiceConversionService
+from ..services.voice_models import VoiceRegistry
 
 
 def get_settings_dep(request: Request) -> Settings:
@@ -38,3 +41,18 @@ def get_transcription_service(request: Request) -> TranscriptionService:
 def get_translation_service(request: Request) -> TranslationService:
     """Servicio de traducción adaptada al doblaje."""
     return request.app.state.translation
+
+
+def get_voice_registry(request: Request) -> VoiceRegistry:
+    """Catálogo de perfiles de voz (modelos RVC y referencias)."""
+    return request.app.state.voices
+
+
+def get_voice_conversion(request: Request) -> VoiceConversionService:
+    """Motor de conversión Speech-to-Speech (RVC/DSP)."""
+    return request.app.state.voice_conversion
+
+
+def get_mixer(request: Request) -> AudioMixerService:
+    """Servicio de mezcla y masterización final."""
+    return request.app.state.mixer

@@ -126,6 +126,30 @@ class TranslationInfo(BaseModel):
     ready: bool
 
 
+class VoiceInfo(BaseModel):
+    """Estado del motor de conversión de voz (Fase 3)."""
+
+    engine: str = Field(..., description="Backend efectivo: `rvc`, `dsp` o `mock`.")
+    device: str
+    f0_method: str = Field(..., description="Extractor de F0 resuelto.")
+    f0_methods: dict[str, bool] = Field(
+        default_factory=dict, description="Métodos de F0 disponibles en este entorno."
+    )
+    profiles: int = Field(0, description="Perfiles de voz en el catálogo.")
+    rvc_models: int = Field(0, description="Perfiles con checkpoint `.pth`.")
+    index_backend: str = Field("numpy", description="`faiss` o `numpy`.")
+    ready: bool
+
+
+class MixerInfo(BaseModel):
+    """Estado del mezclador y masterizador."""
+
+    ready: bool
+    default_target_lufs: float
+    limiter: bool
+    loudness_standard: str
+
+
 class HealthResponse(BaseModel):
     """Respuesta de ``GET /health``."""
 
@@ -137,6 +161,8 @@ class HealthResponse(BaseModel):
     engine: EngineInfo
     transcription: TranscriptionInfo
     translation: TranslationInfo
+    voice: VoiceInfo
+    mixer: MixerInfo
     storage: StorageInfo
 
 

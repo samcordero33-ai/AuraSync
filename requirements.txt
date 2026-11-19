@@ -35,3 +35,12 @@ sacremoses>=0.1.1                # tokenizador de MarianMT (proveedor local)
 librosa>=0.10.2,<0.11            # análisis espectral, resampling, features
 numpy>=1.24,<2.0                 # demucs 4.x y whisperx aún no son estables con numpy 2.x
 soundfile>=0.12,<0.14            # lectura/escritura WAV/FLAC vía libsndfile
+scipy>=1.11,<2.0                 # filtros biquad, LPC, limitador con lookahead
+pydub>=0.25,<0.26                # exportación MP3 (usa FFmpeg por debajo)
+
+# --- Conversión de voz y mezcla (Fase 3) -----------------------------------
+# El backend neuronal de RVC vive en requirements-rvc.txt: fairseq no soporta
+# Python 3.11+, así que se mantiene como extra opcional. Sin él, el servicio
+# funciona con AURASYNC_VOICE_ENGINE=dsp (procesado de señal).
+faiss-cpu>=1.8,<2.0              # índice vectorial del hablante (fallback numpy incluido)
+torchcrepe>=0.0.23,<0.1          # F0 neuronal (CREPE) cuando no hay checkpoint RMVPE

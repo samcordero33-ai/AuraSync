@@ -1,0 +1,21 @@
+# ---------------------------------------------------------------------------
+# Extra opcional: backend neuronal de conversión de voz (RVC).
+#
+#   pip install -r requirements-rvc.txt
+#
+# ADVERTENCIA: fairseq (dependencia de RVC) no publica wheels para Python 3.11+
+# y compila contra numpy<2, por lo que este extra requiere Python 3.9 o 3.10 y un
+# entorno virtual dedicado. Sin este archivo el proyecto funciona igual usando
+# AURASYNC_VOICE_ENGINE=dsp, que no necesita pesos ni GPU.
+#
+# También necesitas:
+#   * un checkpoint .pth por perfil en AURASYNC_VOICE_MODELS_DIR
+#   * (opcional) su .index FAISS y un audio de referencia para el análisis
+#   * rmvpe.pt si quieres el extractor de F0 RMVPE (AURASYNC_RMVPE_MODEL)
+# ---------------------------------------------------------------------------
+-r requirements.txt
+
+fairseq==0.12.2
+rvc-python>=0.1.5
+praat-parselmouth>=0.4.3         # análisis de formantes alternativo (opcional)
+rmvpe>=0.0.9                     # extractor de F0 de alta precisión

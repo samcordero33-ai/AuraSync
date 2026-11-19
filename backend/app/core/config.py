@@ -93,6 +93,43 @@ class Settings(BaseSettings):
     deepl_base_url: str = "https://api-free.deepl.com"
     marian_model: str = "Helsinki-NLP/opus-mt-en-es"
 
+    # --- Conversión de voz (Fase 3) -------------------------------------
+    #: ``auto`` usa RVC si el runtime y el modelo existen, y si no, el backend DSP.
+    voice_engine: Literal["auto", "rvc", "dsp", "mock"] = "auto"
+    #: Directorio con los perfiles (manifiesto ``voices.json``, ``.pth``, ``.index``).
+    voice_models_dir: Path = Path("models/voices")
+    voice_sample_rate: int = 44_100
+    rvc_device: str = "auto"
+    #: Método de F0 por defecto; ``auto`` resuelve rmvpe → crepe → pyin → dsp.
+    rvc_f0_method: Literal["rmvpe", "crepe", "pyin", "dsp", "auto"] = "rmvpe"
+    #: Checkpoint de RMVPE (obligatorio solo si se usa ese método).
+    rmvpe_model: Path | None = None
+    rvc_index_rate: float = 0.75
+    rvc_filter_radius: int = 3
+    rvc_rms_mix_rate: float = 0.25
+    rvc_protect: float = 0.33
+    #: Si el runtime de RVC falta, degradar a DSP en lugar de devolver 503.
+    rvc_fallback_to_dsp: bool = True
+    #: Límite de ajuste automático de F0 hacia el perfil (semitonos).
+    voice_max_match_semitones: float = 6.0
+    #: Contexto extra al procesar por segmentos y *crossfade* entre ventanas.
+    voice_segment_pad_ms: int = 120
+    voice_crossfade_ms: int = 30
+
+    # --- Mezcla y masterización (Fase 3) --------------------------------
+    mix_sample_rate: int = 44_100
+    mix_target_lufs: float = -16.0
+    mix_ceiling_dbfs: float = -1.0
+    mix_vocal_gain_db: float = 0.0
+    mix_instrumental_gain_db: float = -3.0
+    mix_ducking_db: float = 3.0
+    mix_vocal_highpass_hz: float = 80.0
+    mix_instrumental_highpass_hz: float = 30.0
+    mix_presence_db: float = 1.5
+    mix_air_db: float = 1.0
+    mix_deesser: bool = True
+    mix_output_format: Literal["wav", "mp3"] = "wav"
+
     # --- Red ------------------------------------------------------------
     cors_origins: tuple[str, ...] = ("*",)
     log_level: str = "INFO"
