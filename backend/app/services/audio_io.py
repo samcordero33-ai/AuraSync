@@ -205,51 +205,33 @@ def save_audio(path: Path | str, clip: AudioClip, *, subtype: str = "PCM_24") ->
 
 
 def export_audio(path: Path | str, clip: AudioClip, *, codec: str = "wav") -> Path:
-    """Exporta a WAV o MP3 (FFmpeg + LAME) y devuelve la ruta final.
+    """Exporta a WAV (máster) o MP3 (revisión ligera) y devuelve la ruta final.
 
-    Se usa en la entrega de la mezcla final: el WAV es el máster de trabajo y el
-    MP3 el formato ligero para revisión.
+    El WAV se escribe con SoundFile (sin pérdida, 24 bits). El MP3 se delega a
+    PyDub, que resuelve la invocación de FFmpeg/LAME y sus parámetros sin que el
+    llamador tenga que conocerlos.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    codec = codec.lower()
 
-    if codec.lower() == "wav":
+    if codec == "wav":
         return save_audio(target, clip)
 
-    if codec.lower() not in {"mp3", "m4a"}:
+    if codec != "mp3":
         raise ValueError(f"Formato de exportación no soportado: {codec}")
-
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("FFmpeg no está instalado: no se puede exportar a MP3.")
 
+    try:
+        from pydub import AudioSegment
+    except ImportError as exc:  # pragma: no cover - depende del entorno
+        raise RuntimeError("PyDub no está instalado: no se puede exportar a MP3.") from exc
+
     with tempfile.TemporaryDirectory(prefix="aurasync-export-") as tmp:
         wav_path = save_audio(Path(tmp) / "master.wav", clip, subtype="PCM_24")
-        codec_args = (
-            ["-c:a", "libmp3lame", "-q:a", "2"]
-            if codec.lower() == "mp3"
-            else ["-c:a", "aac", "-b:a", "192k"]
-        )
-        completed = subprocess.run(
-            [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-i",
-                str(wav_path),
-                "-vn",
-                *codec_args,
-                str(target),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=1800,
-        )
-        if completed.returncode != 0:
-            raise RuntimeError(
-                f"FFmpeg falló al exportar {codec}: {(completed.stderr or '').strip()[-400:]}"
-            )
+        segment = AudioSegment.from_wav(str(wav_path))
+        segment.export(str(target), format="mp3", bitrate="192k")
     return target
 
 
