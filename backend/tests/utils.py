@@ -5,9 +5,35 @@ from __future__ import annotations
 import io
 import math
 import struct
+import time
 import wave
 
 import numpy as np
+
+
+def wait_for_job(client, job_id: str, timeout: float = 30.0) -> dict:
+    """Polling con deadline; un fallo de worker no se confunde con HTTP 202 exitoso."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/v1/jobs/{job_id}")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        if body["status"] in {"completed", "failed"}:
+            return body
+        time.sleep(0.01)
+    raise AssertionError(f"El job {job_id} no terminó antes del timeout")
+
+
+def completed_conversion(client, response) -> dict:
+    """Valida el acuse asíncrono y devuelve el mismo resultado de la antigua API."""
+    assert response.status_code == 202, response.text
+    accepted = response.json()
+    assert accepted["status"] in {"queued", "processing"}
+    assert response.headers["location"] == accepted["status_url"]
+    body = wait_for_job(client, accepted["job_id"])
+    assert body["status"] == "completed", body
+    assert body["progress"] == 100
+    return body["result"]
 
 
 def make_tone_wav(seconds: float = 1.0, rate: int = 44_100, freq: float = 440.0) -> bytes:

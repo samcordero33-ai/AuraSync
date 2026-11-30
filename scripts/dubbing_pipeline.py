@@ -59,7 +59,12 @@ def main() -> int:
     parser.add_argument(
         "--skip-translate", action="store_true", help="Omitir transcripción/traducción"
     )
-    parser.add_argument("--timeout", type=float, default=3600.0, help="Timeout por petición (s)")
+    parser.add_argument(
+        "--timeout", type=float, default=3600.0, help="Timeout HTTP y deadline del job (s)"
+    )
+    parser.add_argument(
+        "--poll-interval", type=float, default=0.5, help="Intervalo de polling del job (s)"
+    )
     args = parser.parse_args()
 
     if not args.file.is_file():
@@ -159,14 +164,22 @@ def main() -> int:
         conversion_payload["reference_path"] = str(args.reference.resolve())
 
     conversion = client.post(f"{api}/voice/convert", json=conversion_payload)
-    if conversion.status_code != 200:
+    if conversion.status_code != 202:
         print(
             f"\n[3/3] conversión falló ({conversion.status_code}): {conversion.text[:300]}",
             file=sys.stderr,
         )
         return 1
 
-    converted = conversion.json()
+    accepted = conversion.json()
+    print(f"\n[3/3] conversión encolada -> job {accepted['job_id']}")
+    try:
+        converted = wait_conversion_job(
+            client, accepted["status_url"], timeout=args.timeout, interval=args.poll_interval
+        )
+    except (httpx.HTTPError, TimeoutError, RuntimeError, ValueError) as exc:
+        print(f"      conversión falló: {exc}", file=sys.stderr)
+        return 1
     print(
         f"\n[3/3] conversión   {converted['engine']} · perfil '{converted['voice_id']}' · "
         f"F0 {converted['f0_method']} · {converted['pitch_semitones_applied']:+.2f} st · "
@@ -216,6 +229,29 @@ def main() -> int:
 
     print(f"\ntotal {time.perf_counter() - started:.1f}s · máster en {master_path}")
     return 0
+
+
+def wait_conversion_job(
+    client: httpx.Client, status_url: str, *, timeout: float = 3600.0, interval: float = 0.5
+) -> dict:
+    """Consulta hasta completar; falla explícitamente sin mezclar una voz no convertida."""
+    if timeout <= 0 or interval <= 0:
+        raise ValueError("timeout e interval deben ser positivos")
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        response = client.get(status_url, timeout=min(10.0, remaining))
+        response.raise_for_status()
+        record = response.json()
+        if record["status"] == "completed":
+            if record.get("result") is None:
+                raise RuntimeError("El job completado no contiene resultado")
+            return record["result"]
+        if record["status"] == "failed":
+            raise RuntimeError(f"Job fallido: {record.get('error')}")
+        if record["status"] not in {"queued", "processing"}:
+            raise RuntimeError(f"Estado de job desconocido: {record['status']}")
+        time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
+    raise TimeoutError(f"El job no terminó en {timeout}s ({status_url})")
 
 
 def _save(client: httpx.Client, url: str, target: Path) -> Path:

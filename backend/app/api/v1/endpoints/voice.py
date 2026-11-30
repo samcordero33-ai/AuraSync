@@ -6,7 +6,8 @@ Flujo completo del doblaje con AuraSync::
     POST /api/v1/audio/separate      -> vocals.wav + instrumental.wav
     POST /api/v1/audio/transcribe    -> palabras con marcas de tiempo
     POST /api/v1/text/translate      -> texto adaptado al español latino
-    POST /api/v1/voice/convert       -> voz clonada (misma duración y sincronía)
+    POST /api/v1/voice/convert       -> 202 + job_id (worker en segundo plano)
+    GET  /api/v1/jobs/{job_id}       -> completed + voz convertida
     POST /api/v1/audio/mix           -> máster final
 
 ``/voice/convert`` acepta la pista por ``job_id`` (recomendado) o por ``path``
@@ -22,7 +23,7 @@ import uuid
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -30,6 +31,7 @@ from ....core.config import Settings
 from ....core.exceptions import JobNotFoundError
 from ....core.paths import resolve_within
 from ....core.storage import JobStorage
+from ....schemas.jobs import JobAcceptedResponse
 from ....schemas.voice import (
     ConvertRequest,
     ConvertResponse,
@@ -38,6 +40,7 @@ from ....schemas.voice import (
     VoiceReferenceRequest,
 )
 from ....services.audio_io import load_audio
+from ....services.background_jobs import BackgroundJobRunner, ProgressCallback, write_json_atomic
 from ....services.voice_analysis import timbre_vector
 from ....services.voice_conversion_service import (
     ConversionParams,
@@ -51,7 +54,13 @@ from ....services.voice_models import (
     VoiceRegistry,
     describe_profiles,
 )
-from ...deps import get_settings_dep, get_storage, get_voice_conversion, get_voice_registry
+from ...deps import (
+    get_background_jobs,
+    get_settings_dep,
+    get_storage,
+    get_voice_conversion,
+    get_voice_registry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +70,7 @@ StorageDep = Annotated[JobStorage, Depends(get_storage)]
 SettingsDep = Annotated[Settings, Depends(get_settings_dep)]
 RegistryDep = Annotated[VoiceRegistry, Depends(get_voice_registry)]
 ConversionDep = Annotated[VoiceConversionService, Depends(get_voice_conversion)]
+JobsDep = Annotated[BackgroundJobRunner, Depends(get_background_jobs)]
 
 
 # ----------------------------------------------------------------------
@@ -68,69 +78,74 @@ ConversionDep = Annotated[VoiceConversionService, Depends(get_voice_conversion)]
 # ----------------------------------------------------------------------
 @router.post(
     "/convert",
-    response_model=ConvertResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Convierte una pista vocal a la voz de un perfil",
+    response_model=JobAcceptedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Encola una conversión de voz y devuelve su job_id",
     responses={
-        400: {"description": "Ruta inválida o referencia ilegible"},
+        400: {"description": "Ruta inválida"},
         403: {"description": "Ruta fuera del directorio de datos"},
         404: {"description": "Trabajo o perfil de voz inexistente"},
-        422: {"description": "Audio ilegible o fallo de conversión"},
-        503: {"description": "Backend de conversión no disponible"},
+        409: {"description": "Este trabajo ya tiene una conversión activa"},
+        422: {"description": "Petición inválida"},
+        503: {"description": "Cola llena o worker apagándose"},
     },
 )
-async def convert_voice(
+def convert_voice(
     payload: ConvertRequest,
+    response: Response,
     storage: StorageDep,
     settings: SettingsDep,
     registry: RegistryDep,
     service: ConversionDep,
-) -> ConvertResponse:
-    """Convierte la pista vocal conservando entonación, ritmo y duración.
+    jobs: JobsDep,
+) -> JobAcceptedResponse:
+    """Valida rutas/perfil y responde sin esperar análisis acústico ni conversión.
 
-    El resultado se guarda en ``<job>/converted/vocals_converted.wav`` y puede
-    pasarse directamente a ``POST /audio/mix``.
-
-    Notas de implementación:
-
-    * La duración de salida es **exactamente** la de entrada; el desfase medido se
-      devuelve en ``max_offset_error_ms``.
-    * Con ``voice_id="auto"`` se elige el perfil más parecido por similitud de
-      timbre (búsqueda vectorial en el índice).
-    * Con ``reference_path`` se crea un perfil al vuelo a partir de un audio.
+    El cliente consulta ``GET /jobs/{job_id}`` hasta completed/failed antes de
+    descargar o mezclar. Los fallos de inferencia se publican en ``error`` del job,
+    no pueden cambiar retroactivamente el HTTP 202. Se conserva el id de la subida.
     """
     source = _resolve_source(payload, storage)
-    job_id = payload.job_id or storage.create_job()
+    # Validación barata antes de admitir; referencia/auto se analizan en el worker.
+    if payload.reference_path:
+        resolve_within(payload.reference_path, storage.root, field="reference_path")
+    elif payload.voice_id != "auto":
+        registry.get(payload.voice_id)
     params = _build_params(payload, settings)
-    profile = await run_in_threadpool(_resolve_voice, payload, registry, storage, source, params)
-    segments = _resolve_segments(payload, storage, job_id)
+    job_id = payload.job_id or storage.create_job()
 
-    output_path = storage.converted_path(job_id)
-    result = await run_in_threadpool(
-        service.convert,
-        source,
-        voice=profile,
-        output_path=output_path,
-        params=params,
-        segments=segments,
-        job_id=job_id,
-    )
+    def work(progress: ProgressCallback) -> ConvertResponse:
+        progress(10, "resolving_voice")
+        profile = _resolve_voice(payload, registry, storage, source, params)
+        segments = _resolve_segments(payload, storage, job_id)
+        progress(30, "converting")
+        result = service.convert(
+            source,
+            voice=profile,
+            output_path=storage.converted_path(job_id),
+            params=params,
+            segments=segments,
+            job_id=job_id,
+        )
+        progress(95, "saving_result")
+        converted = ConvertResponse(
+            **result.to_dict(),
+            download_url=f"{settings.api_v1_prefix}/voice/jobs/{job_id}/converted",
+        )
+        if payload.save:
+            write_json_atomic(storage.conversion_meta_path(job_id), result.to_dict())
+        logger.info("conversión job=%s voice=%s engine=%s", job_id, result.voice_id, result.engine)
+        return converted
 
-    if payload.save:
-        _write_json(storage.conversion_meta_path(job_id), result.to_dict())
-
-    logger.info(
-        "conversión job=%s voice=%s engine=%s desfase=%.0f ms",
-        job_id,
-        result.voice_id,
-        result.engine,
-        result.max_offset_error_ms,
-    )
-
-    return ConvertResponse(
-        **result.to_dict(),
-        download_url=f"{settings.api_v1_prefix}/voice/jobs/{job_id}/converted",
-    )
+    try:
+        accepted = jobs.submit(job_id, work)
+    except Exception:
+        if not payload.job_id:
+            storage.delete_job(job_id)
+        raise
+    response.headers["Location"] = accepted.status_url
+    response.headers["Retry-After"] = "1"
+    return accepted
 
 
 # ----------------------------------------------------------------------
@@ -198,8 +213,9 @@ async def create_profile(
     summary="Descarga la pista vocal convertida",
     responses={404: {"description": "El trabajo no tiene conversión"}},
 )
-def download_converted(job_id: str, storage: StorageDep) -> FileResponse:
-    """Devuelve el WAV con la voz clonada."""
+def download_converted(job_id: str, storage: StorageDep, jobs: JobsDep) -> FileResponse:
+    """Devuelve el WAV con la voz clonada, nunca un archivo parcial."""
+    jobs.ensure_result_ready(job_id)
     path = storage.converted_path(job_id)
     if not path.is_file():
         raise JobNotFoundError(
@@ -216,8 +232,9 @@ def download_converted(job_id: str, storage: StorageDep) -> FileResponse:
     summary="Metadatos de la conversión (parámetros, F0, sincronía)",
     responses={404: {"description": "El trabajo no tiene conversión"}},
 )
-def get_conversion(job_id: str, storage: StorageDep) -> dict[str, object]:
+def get_conversion(job_id: str, storage: StorageDep, jobs: JobsDep) -> dict[str, object]:
     """Devuelve el ``conversion.json`` guardado durante la conversión."""
+    jobs.ensure_result_ready(job_id)
     path = storage.conversion_meta_path(job_id)
     if not path.is_file():
         raise JobNotFoundError(
@@ -311,12 +328,6 @@ def _build_params(payload: ConvertRequest, settings: Settings) -> ConversionPara
         engine=pick(payload.engine, settings.voice_engine),
         split_by_segment=payload.split_by_segment,
     )
-
-
-def _write_json(path: Path, payload: dict[str, object]) -> None:
-    """Escribe un JSON legible creando el directorio si hace falta."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 __all__ = ["router"]

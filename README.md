@@ -49,7 +49,7 @@ Backend de **doblaje, traducción y clonación de voz con IA de alta fidelidad**
                                         │
                     ┌──────────────────────────────────────────────┐
                     │  4. CONVERSIÓN      RVC + F0 (RMVPE/CREPE)   │──▶ vocals_converted.wav
-                    │     de voz          o backend DSP            │    (misma duración)
+                    │     de voz (202)    o backend DSP · worker   │    (misma duración)
                     └──────────────────────────────────────────────┘
                                         │
                     ┌──────────────────────────────────────────────┐
@@ -104,7 +104,8 @@ aurasync/
 │   │   │           ├── audio.py          # upload · separate · download · delete
 │   │   │           ├── transcription.py  # ★ POST /audio/transcribe
 │   │   │           ├── text.py           # ★ POST /text/translate
-│   │   │           ├── voice.py          # ★ POST /voice/convert · perfiles
+│   │   │           ├── voice.py          # ★ POST /voice/convert (202) · perfiles
+│   │   │           ├── jobs.py           # ★ GET /jobs/{id} (estado del worker)
 │   │   │           ├── mix.py            # ★ POST /audio/mix
 │   │   │           └── health.py
 │   │   ├── core/                    # config · exceptions · logging · storage · paths
@@ -117,6 +118,8 @@ aurasync/
 │   │       ├── transcription_service.py # ★ WhisperX + alineación (Fase 2)
 │   │       ├── translation_providers.py # ★ OpenAI · DeepL · MarianMT · passthrough
 │   │       ├── translation_service.py   # ★ normalización es-419 + encaje temporal
+│   │       ├── background_jobs.py        # ★ worker local + estado persistido
+│   │       ├── rvc_voice_engine.py       # ★ adaptador RVC (.pth/.index) inyectable
 │   │       ├── voice_conversion_service.py # ★ RVC/DSP + sincronía (Fase 3)
 │   │       ├── audio_mixer_service.py   # ★ mezcla + LUFS + limitador (Fase 3)
 │   │       ├── voice_models.py          # ★ catálogo de perfiles + índice vectorial
@@ -199,12 +202,24 @@ curl -s -X POST localhost:8000/api/v1/audio/transcribe \
 curl -s -X POST localhost:8000/api/v1/text/translate \
      -H "Content-Type: application/json" -d "{\"transcription\": $(cat transcript.json)}" > traduccion.json
 
-# 5. convertir la voz al perfil de destino (clonación Speech-to-Speech)
+# 5. encolar la conversión (HTTP 202, devuelve status_url)
 curl -s -X POST localhost:8000/api/v1/voice/convert \
      -H "Content-Type: application/json" \
-     -d "{\"job_id\":\"$JOB\",\"voice_id\":\"narrador\",\"pitch_shift\":0}" | jq '.download_url'
+     -d "{\"job_id\":\"$JOB\",\"voice_id\":\"narrador\",\"pitch_shift\":0}" | jq
 
-# 6. mezclar la voz clonada con el instrumental y masterizar
+# Esperar completed; abortar si failed (requiere jq).
+while true; do
+  STATUS=$(curl -fsS "localhost:8000/api/v1/jobs/$JOB") || exit 1
+  STATE=$(printf '%s' "$STATUS" | jq -r .status)
+  printf '%s' "$STATUS" | jq '{status, progress, stage}'
+  case "$STATE" in
+    completed) break ;;
+    failed) printf '%s' "$STATUS" | jq .error; exit 1 ;;
+  esac
+  sleep 1
+done
+
+# 6. mezclar SOLO después de completed y masterizar
 curl -s -X POST localhost:8000/api/v1/audio/mix \
      -H "Content-Type: application/json" -d "{\"job_id\":\"$JOB\"}" | jq '{lufs, peak_dbfs}'
 ```
@@ -357,7 +372,9 @@ curl -X POST localhost:8000/api/v1/text/translate \
 
 Convierte la pista vocal a la voz de un perfil **sin pasar por texto**: conserva
 entonación, ritmo y duración. Acepta `job_id` (recomendado) o `path` dentro de
-`AURASYNC_DATA_DIR`.
+`AURASYNC_DATA_DIR`. **Ahora devuelve HTTP 202 de inmediato**, no la conversión
+síncrona anterior. El análisis de referencia/selección automática y la inferencia
+se ejecutan en el worker. Se conserva el `job_id` de entrada; con `path` se crea uno.
 
 ```bash
 curl -X POST localhost:8000/api/v1/voice/convert \
@@ -373,6 +390,33 @@ curl -X POST localhost:8000/api/v1/voice/convert \
            "f0_method": "rmvpe"
          }'
 ```
+
+Respuesta de envío (incluye cabeceras `Location: <status_url>` y `Retry-After: 1`):
+
+```json
+{
+  "job_id": "6f1c2a9b…",
+  "status": "queued",
+  "progress": 0,
+  "stage": "queued",
+  "status_url": "/api/v1/jobs/6f1c2a9b…"
+}
+```
+
+### `GET /api/v1/jobs/{job_id}`
+
+Devuelve `status` (`queued`, `processing`, `completed`, `failed`), `progress`
+(0–100 estimado por etapa), `stage`, `created_at` y `updated_at` (UTC ISO 8601).
+Durante el proceso `result`, `output_path`, `download_url` y `error` son `null`.
+Al completar, `progress=100`, las rutas quedan disponibles y **`result` contiene
+el antiguo `ConvertResponse` completo** mostrado abajo. En `failed`, `error`
+contiene `code`, `message` y detalles de dominio, sin traceback interno.
+
+```bash
+curl -s localhost:8000/api/v1/jobs/"$JOB" | jq '{status, progress, stage, result, error}'
+```
+
+Ejemplo del campo `result` cuando el estado es `completed`:
 
 ```json
 {
@@ -409,6 +453,39 @@ curl -X POST localhost:8000/api/v1/voice/convert \
 | `protect` | Protege consonantes sordas del warping de formantes (0…0.5). |
 | `formant_shift` | Mueve los formantes en semitonos, independiente de la F0. |
 | `split_by_segment` | Procesa ventana a ventana con *crossfade* (útil para no tocar respiraciones). |
+
+### Trabajos asíncronos y worker
+
+`POST /voice/convert` ya no bloquea la petición: responde **202** y el trabajo se
+ejecuta en un pool local. Esta implementación es deliberadamente pequeña:
+
+| Garantía | Comportamiento |
+|---|---|
+| Un solo worker | `ThreadPoolExecutor(max_workers=1)`: RVC/F0 no comparten pesos mutables ni saturan la GPU. |
+| Cola acotada | `AURASYNC_VOICE_JOB_CAPACITY` (16 por defecto, incluye el activo). Al llenarse: `503 job_queue_full`. |
+| Un intento por trabajo | Un segundo `POST` con el mismo `job_id` mientras está activo devuelve `409 job_conflict`. |
+| Estado durable | `<job>/job_status.json` se escribe con *rename* atómico; sobrevive reinicios. |
+| Reinicio abrupto | Los estados `queued`/`processing` se marcan `failed`/`interrupted`; **no se reanuda** trabajo perdido. |
+| Fallo de inferencia | Se publica en `error` del job; el 202 ya emitido no cambia. |
+| Resultado parcial | Descarga, metadatos y mezcla devuelven `409` hasta `completed`; nunca se sirve un WAV a medias. |
+| Apagado | El *lifespan* drena los trabajos aceptados antes de salir. |
+
+**Cómo ejecutar el worker:** no hay proceso aparte. Se inicia con la API y **debe
+haber un solo proceso Uvicorn por `AURASYNC_DATA_DIR`** (el `Dockerfile` ya usa
+`--workers 1`). Varios workers exigirían un broker y *locks* distribuidos; ese es
+el siguiente paso (Fase 4), no una propiedad de este diseño.
+
+```bash
+# terminal única: API + worker embebido
+uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --workers 1
+
+# otra terminal: job completo de principio a fin
+python scripts/dubbing_pipeline.py --file entrevista.mp4 --voice narrador
+```
+
+El script hace `POST /voice/convert`, consulta `GET /jobs/{job_id}` cada 500 ms y
+solo mezcla cuando el estado es `completed`; si es `failed`, imprime el error y
+sale con código 1.
 
 ### `GET|POST /api/v1/voice/profiles` ★ Fase 3
 
@@ -456,6 +533,7 @@ curl -X POST localhost:8000/api/v1/audio/mix \
 | `GET` | `/api/v1/audio/jobs/{job_id}` | Estado del trabajo y pistas disponibles |
 | `GET` | `/api/v1/audio/jobs/{job_id}/stems/{vocals\|instrumental}` | Descarga el WAV |
 | `GET` | `/api/v1/audio/jobs/{job_id}/transcript` | Recupera la transcripción guardada |
+| `GET` | `/api/v1/jobs/{job_id}` | Estado/progreso del worker y resultado de la conversión |
 | `GET` | `/api/v1/voice/jobs/{job_id}/converted` | Descarga la voz clonada (WAV) |
 | `GET` | `/api/v1/voice/jobs/{job_id}/conversion` | Parámetros, F0 y sincronía de la conversión |
 | `GET` | `/api/v1/audio/jobs/{job_id}/mix` | Descarga el máster final (WAV/MP3) |
@@ -473,11 +551,12 @@ curl -X POST localhost:8000/api/v1/audio/mix \
 | 400 | `invalid_payload` | Archivo vacío o ruta de referencia inválida |
 | 403 | `forbidden_path` | `path` fuera de `AURASYNC_DATA_DIR` |
 | 404 | `job_not_found` / `transcript_not_found` / `voice_not_found` | Trabajo, pista, transcripción o perfil inexistente |
+| 409 | `job_conflict` | Conversión activa, resultado aún no completado o borrado de un job activo |
 | 413 | `payload_too_large` | Supera `AURASYNC_MAX_UPLOAD_SIZE_MB` |
 | 415 | `unsupported_media_type` | Extensión no permitida |
 | 422 | `audio_processing_failed` / `transcription_failed` / `voice_conversion_failed` / `mixing_failed` / `validation_error` | Fallo de FFmpeg, Demucs, WhisperX, conversión, mezcla o contrato inválido |
 | 502 | `translation_failed` | Fallo del proveedor de traducción |
-| 503 | `engine_unavailable` | Demucs, WhisperX o el runtime de RVC no están instalados |
+| 503 | `engine_unavailable` / `job_queue_full` | Falta un motor o la cola local está llena/apagándose |
 
 ---
 
@@ -542,6 +621,29 @@ a GPS.
 `AURASYNC_VOICE_ENGINE=auto` (default) usa `rvc` si el runtime y el checkpoint
 existen y, si no, cae a `dsp` añadiendo un aviso en la respuesta. Con
 `AURASYNC_RVC_FALLBACK_TO_DSP=false` devuelve `503` en su lugar.
+
+### Conectar RVC real
+
+El adaptador vive en `backend/app/services/rvc_voice_engine.py`
+(`RvcVoiceEngine`, `engine="rvc"`). El servicio conserva la misma interfaz
+`convert()` y delega en él; no hay rutas paralelas ni *mock* disfrazado:
+
+1. Crea un entorno **Python 3.9/3.10** (fairseq no soporta 3.11+) e instala
+   `requirements-rvc.txt`.
+2. Coloca `models/voices/<perfil>.pth` y, opcionalmente, `<perfil>.index`, y
+   declara ambos en `models/voices/voices.json`.
+3. Arranca con `AURASYNC_VOICE_ENGINE=rvc` (o `auto`) y comprueba
+   `GET /health → voice.engine == "rvc"` y `rvc_models > 0`.
+4. Envía `pitch_shift`, `index_rate`, `filter_radius` y `rms_mix_rate`; el
+   adaptador los traduce a `f0up_key`, `index_rate`, `filter_radius` y
+   `rms_mix_rate` del runtime, carga el `.pth` con su `.index`, infiere sobre un
+   WAV temporal y libera el modelo en `finally`.
+
+La frontera es por archivos (`infer_file`) precisamente para poder sustituir
+`rvc-python` por un servicio de inferencia externo sin tocar el pipeline. Si
+falta el runtime **o el checkpoint del perfil elegido**, el servicio degrada a
+`dsp` con un aviso explícito; `engine="rvc"` + `AURASYNC_RVC_FALLBACK_TO_DSP=false`
+falla con `503/422` en lugar de fingir una conversión neuronal.
 
 > **Por qué existe el backend DSP.** `fairseq` —dependencia de RVC— no publica
 > wheels para Python 3.11+ ni convive con `numpy≥2`. Sin un camino alternativo, el
@@ -665,6 +767,7 @@ Todas las variables llevan el prefijo `AURASYNC_` (ver `.env.example`).
 | `AURASYNC_OPENAI_API_KEY` / `_MODEL` | — / `gpt-4o-mini` | Proveedor LLM |
 | `AURASYNC_DEEPL_API_KEY` | — | Proveedor DeepL |
 | `AURASYNC_MARIAN_MODEL` | `Helsinki-NLP/opus-mt-en-es` | Modelo local |
+| `AURASYNC_VOICE_JOB_CAPACITY` | `16` | Trabajos activos + pendientes del worker local |
 | `AURASYNC_VOICE_ENGINE` | `auto` | `auto` \| `rvc` \| `dsp` \| `mock` |
 | `AURASYNC_VOICE_MODELS_DIR` | `models/voices` | Catálogo de perfiles de voz |
 | `AURASYNC_VOICE_SAMPLE_RATE` | `44100` | Frecuencia de trabajo de la conversión |
@@ -743,16 +846,17 @@ pip install -r requirements-ci.txt
 pytest --cov=backend --cov-report=term-missing
 ```
 
-- **158 tests** (~35 s) sin torch, sin WhisperX y sin pesos de RVC: motores
-  `mock`/`dsp`, audio sintético generado en el propio test y proveedor de
-  traducción `passthrough`.
+- **232 tests** (~80 s, 88 % de cobertura) sin torch, sin WhisperX y sin pesos de
+  RVC: motores `mock`/`dsp`, audio sintético generado en el propio test y
+  proveedor de traducción `passthrough`.
 - Cubren: API de audio, transcripción, traducción, conversión de voz y mezcla por
   HTTP; normalización léxica y encaje temporal; interpolación y monotonía de
   marcas; extracción de F0 y suavizado; formantes, timbre y warping espectral;
   catálogo de perfiles e índice vectorial (con respaldo numpy); adaptador de RVC
-  con un runtime simulado (mapeo de parámetros); preservación de duración y
-  desfase por segmento; sonoridad LUFS, limitador y ducking; rechazo de *path
-  traversal*; y estado de `/health`.
+  con un runtime simulado (mapeo de parámetros, liberación y fallos); cola local
+  (202 inmediato, `queued`/`processing`/`completed`/`failed`, 409/503, reinicio y
+  estados corruptos); preservación de duración y desfase por segmento; sonoridad
+  LUFS, limitador y ducking; rechazo de *path traversal*; y estado de `/health`.
 - CI: `.github/workflows/ci.yml` ejecuta `ruff check`, `ruff format --check` y
   `pytest` en cada push/PR a `main` y `develop`.
 

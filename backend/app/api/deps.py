@@ -12,6 +12,7 @@ from ..core.config import Settings
 from ..core.storage import JobStorage
 from ..services.audio_mixer_service import AudioMixerService
 from ..services.audio_processor import AudioProcessor
+from ..services.background_jobs import BackgroundJobRunner
 from ..services.transcription_service import TranscriptionService
 from ..services.translation_service import TranslationService
 from ..services.voice_conversion_service import VoiceConversionService
@@ -51,6 +52,11 @@ def get_voice_registry(request: Request) -> VoiceRegistry:
 def get_voice_conversion(request: Request) -> VoiceConversionService:
     """Motor de conversión Speech-to-Speech (RVC/DSP)."""
     return request.app.state.voice_conversion
+
+
+def get_background_jobs(request: Request) -> BackgroundJobRunner:
+    """Worker local para encolar y consultar conversiones."""
+    return request.app.state.jobs
 
 
 def get_mixer(request: Request) -> AudioMixerService:

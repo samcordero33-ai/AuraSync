@@ -32,7 +32,8 @@ from ....schemas.audio import (
     UploadResponse,
 )
 from ....services.audio_processor import INSTRUMENTAL, VOCALS, AudioProcessor, SeparationResult
-from ...deps import get_processor, get_settings_dep, get_storage
+from ....services.background_jobs import BackgroundJobRunner
+from ...deps import get_background_jobs, get_processor, get_settings_dep, get_storage
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ router = APIRouter(prefix="/audio", tags=["Audio"])
 StorageDep = Annotated[JobStorage, Depends(get_storage)]
 ProcessorDep = Annotated[AudioProcessor, Depends(get_processor)]
 SettingsDep = Annotated[Settings, Depends(get_settings_dep)]
+JobsDep = Annotated[BackgroundJobRunner, Depends(get_background_jobs)]
 
 StemName = Literal["vocals", "instrumental"]
 
@@ -220,9 +222,9 @@ def download_stem(job_id: str, stem_name: StemName, storage: StorageDep) -> File
     response_model=None,
     summary="Elimina un trabajo y sus archivos",
 )
-def delete_job(job_id: str, storage: StorageDep) -> Response:
-    """Borra del disco el trabajo completo (privacidad y ahorro de espacio)."""
-    storage.delete_job(job_id)
+def delete_job(job_id: str, jobs: JobsDep) -> Response:
+    """Borra el trabajo completo; 409 si una conversión está usando sus archivos."""
+    jobs.delete(job_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

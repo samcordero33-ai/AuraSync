@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import importlib.util
 import logging
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +53,7 @@ from .audio_io import (
     smooth_envelope,
 )
 from .f0 import F0Extractor, PitchTrack, shift_to_match
+from .rvc_voice_engine import RvcVoiceEngine
 from .voice_analysis import estimate_formants, formant_ratio, match_timbre, warp_formants
 from .voice_models import BUILTIN_VOICE_ID, VoiceProfile, VoiceRegistry
 
@@ -261,23 +261,31 @@ class VoiceConversionService:
                 details={"path": str(source_path)},
             )
 
-        if engine == "rvc" and not profile.rvc_ready:
-            raise VoiceConversionError(
-                f"El perfil '{profile.voice_id}' no tiene checkpoint .pth para RVC.",
-                details={"voice_id": profile.voice_id, "engine": "rvc"},
-            )
-        if engine == "rvc" and not self._rvc_runtime_available():
-            if self._settings.rvc_fallback_to_dsp:
+        requested_engine = params.engine or self._settings.voice_engine
+        allow_fallback = requested_engine == "auto" or self._settings.rvc_fallback_to_dsp
+        if requested_engine in {"auto", "rvc"}:
+            if not profile.rvc_ready:
+                if not allow_fallback:
+                    raise VoiceConversionError(
+                        f"El perfil '{profile.voice_id}' no tiene checkpoint .pth para RVC.",
+                        details={"voice_id": profile.voice_id, "engine": "rvc"},
+                    )
+                warnings.append(
+                    f"El perfil '{profile.voice_id}' no tiene checkpoint .pth para RVC: "
+                    "se usó el backend DSP, no conversión neuronal."
+                )
+                engine = "dsp"
+            elif engine != "rvc" or not self._rvc_runtime_available():
+                if not allow_fallback:
+                    raise EngineUnavailableError(
+                        "El runtime de RVC no está instalado. Instala 'requirements-rvc.txt' "
+                        "o usa engine='dsp'.",
+                    )
                 warnings.append(
                     "Runtime de RVC no disponible: se usó el backend DSP. "
                     "Instala requirements-rvc.txt para la conversión neuronal."
                 )
                 engine = "dsp"
-            else:
-                raise EngineUnavailableError(
-                    "El runtime de RVC no está instalado. Instala 'requirements-rvc.txt' "
-                    "o usa engine='dsp'.",
-                )
 
         try:
             clip = load_audio(source_path, sample_rate=self._settings.voice_sample_rate, mono=True)
@@ -315,16 +323,27 @@ class VoiceConversionService:
             len(windows),
         )
 
+        if engine == "rvc":
+            try:
+                converted = self._convert_rvc(clip, profile, params, pitch, device)
+            except EngineUnavailableError:
+                # El paquete puede existir pero fallar al importar una dependencia.
+                if not allow_fallback:
+                    raise
+                warnings.append(
+                    "Runtime de RVC no disponible al importar: se usó el backend DSP. "
+                    "Revisa requirements-rvc.txt y sus dependencias."
+                )
+                engine = "dsp"
         if engine == "mock":
             converted = clip
-        elif engine == "rvc":
-            converted = self._convert_rvc(clip, profile, params, pitch, device)
-        elif params.split_by_segment and windows:
-            converted = self._convert_segmented(
-                clip, windows, profile, params, pitch, ratio, track, warnings
-            )
-        else:
-            converted = self._convert_dsp(clip, profile, params, pitch, ratio, track, warnings)
+        elif engine == "dsp":
+            if params.split_by_segment and windows:
+                converted = self._convert_segmented(
+                    clip, windows, profile, params, pitch, ratio, track, warnings
+                )
+            else:
+                converted = self._convert_dsp(clip, profile, params, pitch, ratio, track, warnings)
 
         # La duración es sagrada: el vídeo original manda y el TTS/mezcla se ajusta a él.
         converted = converted.to_channels(1).padded(clip.frames)
@@ -511,48 +530,9 @@ class VoiceConversionService:
         pitch_semitones: float,
         device: str,
     ) -> AudioClip:
-        """Ejecuta el runtime de RVC sobre un WAV temporal y devuelve el resultado.
-
-        El adaptador es deliberadamente fino: RVC recibe un archivo, no un array,
-        y devuelve otro archivo. Mantener esa frontera permite usar tanto
-        ``rvc-python`` como un servicio de inferencia externo sin tocar el resto
-        del pipeline.
-        """
-        runtime = self._import_rvc()
-        with tempfile.TemporaryDirectory(prefix="aurasync-rvc-") as tmp:
-            source_wav = save_audio(Path(tmp) / "input.wav", clip, subtype="PCM_16")
-            target_wav = Path(tmp) / "output.wav"
-
-            try:
-                inference = runtime(device=device)
-                inference.load_model(
-                    str(voice.model_path),
-                    index_path=str(voice.index_path) if voice.index_path else "",
-                )
-                inference.set_params(
-                    f0up_key=round(pitch_semitones),
-                    f0method=self._rvc_f0_method(params.f0_method),
-                    index_rate=float(params.index_rate),
-                    filter_radius=int(params.filter_radius),
-                    resample_sr=int(clip.sample_rate),
-                    rms_mix_rate=float(params.rms_mix_rate),
-                    protect=float(params.protect),
-                )
-                inference.infer_file(str(source_wav), str(target_wav))
-                if hasattr(inference, "unload_model"):
-                    inference.unload_model()
-            except Exception as exc:
-                raise VoiceConversionError(
-                    f"RVC falló al convertir la voz: {exc}",
-                    details={"voice_id": voice.voice_id, "device": device},
-                ) from exc
-
-            if not target_wav.is_file():
-                raise VoiceConversionError(
-                    "RVC no generó el archivo de salida.",
-                    details={"voice_id": voice.voice_id},
-                )
-            return load_audio(target_wav, sample_rate=clip.sample_rate, mono=True)
+        """Wrapper compatible del adaptador RVC; conserva la frontera privada histórica."""
+        engine = RvcVoiceEngine(self._settings, runtime_factory=self._import_rvc())
+        return engine.convert(clip, voice, params, pitch_semitones, device)
 
     # ------------------------------------------------------------------
     # Resolución de parámetros
@@ -719,25 +699,17 @@ class VoiceConversionService:
         return track.interpolated(times.astype(np.float32)) > 0.0
 
     def _rvc_f0_method(self, requested: str) -> str:
-        """Traduce nuestro nombre de método al vocabulario de RVC."""
-        mapping = {"rmvpe": "rmvpe", "crepe": "crepe", "pyin": "harvest", "dsp": "pm"}
-        return mapping.get(requested, self._settings.rvc_f0_method)
+        """Wrapper compatible para los nombres de métodos del adaptador RVC."""
+        return RvcVoiceEngine(self._settings).f0_method(requested)
 
     @staticmethod
     def _rvc_runtime_available() -> bool:
-        return _has_module("rvc_python")
+        return RvcVoiceEngine.runtime_available()
 
     @staticmethod
     def _import_rvc() -> type:
-        """Importa el runtime de RVC con un error de dominio claro."""
-        try:
-            from rvc_python.infer import RVCInference
-        except ImportError as exc:  # pragma: no cover - depende del entorno
-            raise EngineUnavailableError(
-                "El runtime de RVC no está instalado. Instala 'requirements-rvc.txt' "
-                "o usa AURASYNC_VOICE_ENGINE=dsp."
-            ) from exc
-        return RVCInference
+        """Wrapper compatible de la importación diferida del runtime opcional."""
+        return RvcVoiceEngine.import_runtime()
 
     def _resolve_device(self, requested: str | None) -> str:
         """Traduce ``auto`` al mejor acelerador disponible para torch."""

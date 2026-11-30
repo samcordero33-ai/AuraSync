@@ -93,6 +93,10 @@ class Settings(BaseSettings):
     deepl_base_url: str = "https://api-free.deepl.com"
     marian_model: str = "Helsinki-NLP/opus-mt-en-es"
 
+    # --- Worker local de conversión ------------------------------------
+    #: Trabajos en ejecución + pendientes; un único hilo ejecuta los modelos.
+    voice_job_capacity: int = Field(16, ge=1, le=1024)
+
     # --- Conversión de voz (Fase 3) -------------------------------------
     #: ``auto`` usa RVC si el runtime y el modelo existen, y si no, el backend DSP.
     voice_engine: Literal["auto", "rvc", "dsp", "mock"] = "auto"

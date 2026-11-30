@@ -10,6 +10,7 @@ inyectar una configuración distinta en tests sin tocar variables globales.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -28,6 +29,7 @@ from .core.logging import configure_logging
 from .core.storage import JobStorage
 from .services.audio_mixer_service import AudioMixerService
 from .services.audio_processor import AudioProcessor
+from .services.background_jobs import BackgroundJobRunner
 from .services.transcription_service import TranscriptionService
 from .services.translation_service import TranslationService
 from .services.voice_conversion_service import VoiceConversionService
@@ -68,6 +70,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.mixer = mixer
         app.state.started_at = time.perf_counter()
 
+        jobs = BackgroundJobRunner(
+            storage,
+            capacity=app_settings.voice_job_capacity,
+            api_prefix=app_settings.api_v1_prefix,
+        )
+        app.state.jobs = jobs
         purged = storage.purge_expired()
         logger.info(
             "%s v%s arrancado [env=%s, separación=%s, transcripción=%s, traducción=%s, "
@@ -100,9 +108,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 voice_conversion.describe()["engine"],
             )
 
-        yield
-
-        logger.info("apagando %s", app_settings.app_name)
+        try:
+            yield
+        finally:
+            # Drenar inferencias aceptadas sin bloquear el event loop del servidor.
+            await asyncio.to_thread(jobs.shutdown)
+            logger.info("apagando %s", app_settings.app_name)
 
     app = FastAPI(
         title=app_settings.app_name,
@@ -113,7 +124,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Fase 2 — transcripción con marcas por palabra (WhisperX) y traducción "
             "adaptada al español latinoamericano.\n\n"
             "Fase 3 — clonación/conversión de voz (RVC + F0) y mezcla final con el "
-            "instrumental."
+            "instrumental. `POST /voice/convert` responde 202 y el progreso se consulta "
+            "en `GET /jobs/{job_id}`."
         ),
         lifespan=lifespan,
         docs_url="/docs",

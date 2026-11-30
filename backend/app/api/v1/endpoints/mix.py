@@ -25,7 +25,8 @@ from ....core.paths import resolve_within
 from ....core.storage import JobStorage
 from ....schemas.voice import MixRequest, MixResponse
 from ....services.audio_mixer_service import AudioMixerService, MixParams
-from ...deps import get_mixer, get_settings_dep, get_storage
+from ....services.background_jobs import BackgroundJobRunner
+from ...deps import get_background_jobs, get_mixer, get_settings_dep, get_storage
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ router = APIRouter(prefix="/audio", tags=["Mezcla"])
 StorageDep = Annotated[JobStorage, Depends(get_storage)]
 SettingsDep = Annotated[Settings, Depends(get_settings_dep)]
 MixerDep = Annotated[AudioMixerService, Depends(get_mixer)]
+JobsDep = Annotated[BackgroundJobRunner, Depends(get_background_jobs)]
 
 
 # ----------------------------------------------------------------------
@@ -48,6 +50,7 @@ MixerDep = Annotated[AudioMixerService, Depends(get_mixer)]
         400: {"description": "Rutas inválidas o pistas ilegibles"},
         403: {"description": "Ruta fuera del directorio de datos"},
         404: {"description": "Trabajo o pistas inexistentes"},
+        409: {"description": "La conversión aún no está completada"},
         422: {"description": "Fallo de mezcla o resultado en silencio"},
     },
 )
@@ -56,6 +59,7 @@ async def mix_tracks(
     storage: StorageDep,
     settings: SettingsDep,
     mixer: MixerDep,
+    jobs: JobsDep,
 ) -> MixResponse:
     """Genera el máster final del doblaje.
 
@@ -69,6 +73,8 @@ async def mix_tracks(
     Con ``job_id`` se usa ``converted/vocals_converted.wav`` si existe
     (``use_converted=true``) y ``stems/instrumental.wav``.
     """
+    if payload.job_id and payload.use_converted:
+        jobs.ensure_result_ready(payload.job_id)
     job_id = payload.job_id or storage.create_job()
     vocal_path, instrumental_path = _resolve_tracks(payload, storage)
     params = _build_params(payload, settings)

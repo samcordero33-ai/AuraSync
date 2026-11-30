@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from backend.tests.utils import write_voiced_wav
+from backend.tests.utils import completed_conversion, write_voiced_wav
 
 VOICE = "/api/v1/voice"
 AUDIO = "/api/v1/audio"
@@ -37,8 +37,7 @@ def test_convert_uses_the_separated_vocals(client: TestClient, wav_bytes: bytes)
 
     response = client.post(f"{VOICE}/convert", json={"job_id": job_id, "voice_id": "neutro"})
 
-    assert response.status_code == 200, response.text
-    body = response.json()
+    body = completed_conversion(client, response)
     assert body["job_id"] == job_id
     assert body["engine"] == "mock"
     assert body["duration_ms"] == 1000
@@ -60,8 +59,7 @@ def test_convert_with_the_dsp_engine_changes_the_audio(
         json={"job_id": job_id, "pitch_shift": 4.0, "f0_method": "dsp"},
     )
 
-    assert response.status_code == 200, response.text
-    body = response.json()
+    body = completed_conversion(dsp_client, response)
     assert body["engine"] == "dsp"
     assert body["f0_method"] == "dsp"
     assert body["pitch_semitones_applied"] == 4.0
@@ -83,8 +81,8 @@ def test_convert_creates_a_profile_from_a_reference(client: TestClient, wav_byte
         },
     )
 
-    assert response.status_code == 200, response.text
-    assert response.json()["voice_id"] == "clon_demo"
+    body = completed_conversion(client, response)
+    assert body["voice_id"] == "clon_demo"
     listed = client.get(f"{VOICE}/profiles").json()
     assert "clon_demo" in {profile["voice_id"] for profile in listed["profiles"]}
 
@@ -127,7 +125,7 @@ def test_convert_without_stems_returns_404(client: TestClient, wav_bytes: bytes)
 
 def test_convert_persists_metadata(client: TestClient, wav_bytes: bytes) -> None:
     job_id = _prepare(client, wav_bytes)
-    client.post(f"{VOICE}/convert", json={"job_id": job_id})
+    completed_conversion(client, client.post(f"{VOICE}/convert", json={"job_id": job_id}))
 
     response = client.get(f"{VOICE}/jobs/{job_id}/conversion")
 
@@ -183,7 +181,7 @@ def test_create_profile_rejects_path_outside_data_dir(client: TestClient) -> Non
 # ----------------------------------------------------------------------
 def test_mix_uses_the_converted_vocal(client: TestClient, wav_bytes: bytes) -> None:
     job_id = _prepare(client, wav_bytes)
-    client.post(f"{VOICE}/convert", json={"job_id": job_id})
+    completed_conversion(client, client.post(f"{VOICE}/convert", json={"job_id": job_id}))
 
     response = client.post(f"{AUDIO}/mix", json={"job_id": job_id})
 

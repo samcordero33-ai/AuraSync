@@ -23,12 +23,13 @@ from backend.tests.utils import make_voiced_clip
 
 
 def _service(tmp_path: Path, **overrides) -> tuple[VoiceConversionService, VoiceRegistry]:
-    settings = Settings(
-        voice_engine="dsp",
-        voice_models_dir=tmp_path / "voices",
-        voice_sample_rate=44_100,
+    options = {
+        "voice_engine": "dsp",
+        "voice_models_dir": tmp_path / "voices",
+        "voice_sample_rate": 44_100,
         **overrides,
-    )
+    }
+    settings = Settings(**options)
     registry = VoiceRegistry(settings.voice_models_dir)
     return VoiceConversionService(settings, registry), registry
 
@@ -141,7 +142,9 @@ def test_rvc_backend_maps_parameters(tmp_path: Path, monkeypatch) -> None:
     service, _ = _service(tmp_path)
     checkpoint = tmp_path / "voz.pth"
     checkpoint.write_bytes(b"fake")
-    voice = VoiceProfile(voice_id="voz", name="Voz", model_path=checkpoint)
+    index = tmp_path / "voz.index"
+    index.write_bytes(b"contract-only index")
+    voice = VoiceProfile(voice_id="voz", name="Voz", model_path=checkpoint, index_path=index)
 
     calls: dict[str, object] = {}
 
@@ -159,6 +162,9 @@ def test_rvc_backend_maps_parameters(tmp_path: Path, monkeypatch) -> None:
         def infer_file(self, source: str, target: str) -> None:
             calls["infer"] = (source, target)
             shutil.copyfile(source, target)
+
+        def unload_model(self) -> None:
+            calls["unloaded"] = True
 
     monkeypatch.setattr(
         VoiceConversionService, "_rvc_runtime_available", staticmethod(lambda: True)
@@ -183,6 +189,10 @@ def test_rvc_backend_maps_parameters(tmp_path: Path, monkeypatch) -> None:
     params = calls["params"]
     assert result.engine == "rvc"
     assert calls["model"] == str(checkpoint)
+    assert calls["index"] == str(index)
+    assert calls["unloaded"] is True
+    assert all(not Path(path).exists() for path in calls["infer"])
+    assert result.duration_ms == 1000
     assert params["f0up_key"] == 5
     assert params["f0method"] == "rmvpe"
     assert params["index_rate"] == pytest.approx(0.5)
@@ -192,8 +202,8 @@ def test_rvc_backend_maps_parameters(tmp_path: Path, monkeypatch) -> None:
     assert params["resample_sr"] == 44_100
 
 
-def test_rvc_requires_a_checkpoint(tmp_path: Path) -> None:
-    service, registry = _service(tmp_path)
+def test_rvc_requires_a_checkpoint_when_fallback_is_disabled(tmp_path: Path) -> None:
+    service, registry = _service(tmp_path, rvc_fallback_to_dsp=False)
 
     with pytest.raises(VoiceConversionError) as error:
         service.convert(
@@ -206,7 +216,10 @@ def test_rvc_requires_a_checkpoint(tmp_path: Path) -> None:
     assert "checkpoint" in error.value.message
 
 
-def test_rvc_falls_back_to_dsp_when_runtime_is_missing(tmp_path: Path) -> None:
+def test_rvc_falls_back_to_dsp_when_runtime_is_missing(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        VoiceConversionService, "_rvc_runtime_available", staticmethod(lambda: False)
+    )
     service, _ = _service(tmp_path)
     checkpoint = tmp_path / "voz.pth"
     checkpoint.write_bytes(b"fake")
@@ -223,7 +236,10 @@ def test_rvc_falls_back_to_dsp_when_runtime_is_missing(tmp_path: Path) -> None:
     assert any("Runtime de RVC" in warning for warning in result.warnings)
 
 
-def test_rvc_without_fallback_raises_engine_unavailable(tmp_path: Path) -> None:
+def test_rvc_without_fallback_raises_engine_unavailable(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        VoiceConversionService, "_rvc_runtime_available", staticmethod(lambda: False)
+    )
     service, _ = _service(tmp_path, rvc_fallback_to_dsp=False)
     checkpoint = tmp_path / "voz.pth"
     checkpoint.write_bytes(b"fake")
@@ -324,3 +340,201 @@ def test_profile_f0_match_is_skipped_without_reliable_voice(tmp_path: Path) -> N
 
     assert result.pitch_semitones_applied == 0.0
     assert any("Poca voz" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("requested", ["rvc", "auto"])
+@pytest.mark.parametrize("profile_kind", ["builtin", "reference", "missing_file"])
+def test_missing_selected_checkpoint_falls_back_to_dsp(
+    tmp_path: Path, monkeypatch, requested: str, profile_kind: str
+) -> None:
+    service, registry = _service(tmp_path)
+    monkeypatch.setattr(
+        VoiceConversionService, "_rvc_runtime_available", staticmethod(lambda: True)
+    )
+    if profile_kind == "builtin":
+        voice = registry.get("neutro")
+    else:
+        voice = VoiceProfile(
+            voice_id="selected",
+            name="Selected",
+            source="reference" if profile_kind == "reference" else "manifest",
+            model_path=tmp_path / "missing.pth" if profile_kind == "missing_file" else None,
+        )
+
+    def unexpected_import():
+        pytest.fail("Missing selected checkpoint must not import RVC")
+
+    monkeypatch.setattr(VoiceConversionService, "_import_rvc", staticmethod(unexpected_import))
+    result = service.convert(
+        _source(tmp_path, seconds=0.3),
+        voice=voice,
+        output_path=tmp_path / "fallback.wav",
+        params=ConversionParams(engine=requested, f0_method="dsp", match_profile_f0=False),
+    )
+
+    assert result.engine == "dsp"
+    assert result.device == "cpu"
+    assert result.duration_ms == 300
+    assert result.output_path.is_file()
+    assert any("checkpoint" in warning and "DSP" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("selection", ["request", "settings"])
+def test_auto_allows_missing_model_even_with_strict_rvc_setting(
+    tmp_path: Path, monkeypatch, selection: str
+) -> None:
+    service, registry = _service(
+        tmp_path,
+        voice_engine="auto" if selection == "settings" else "rvc",
+        rvc_fallback_to_dsp=False,
+    )
+    monkeypatch.setattr(
+        VoiceConversionService, "_rvc_runtime_available", staticmethod(lambda: True)
+    )
+    # Un modelo de otro perfil no hace convertible el perfil seleccionado.
+    (registry.root).mkdir(parents=True, exist_ok=True)
+    (registry.root / "other.pth").write_bytes(b"contract-only other profile")
+
+    result = service.convert(
+        _source(tmp_path, seconds=0.3),
+        voice=None,
+        output_path=tmp_path / "auto.wav",
+        params=ConversionParams(
+            engine="auto" if selection == "request" else None,
+            f0_method="dsp",
+        ),
+    )
+
+    assert result.engine == "dsp"
+    assert result.voice_id == "neutro"
+    assert any("checkpoint" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("selection", ["request", "settings"])
+def test_auto_allows_missing_runtime_even_with_strict_rvc_setting(
+    tmp_path: Path, monkeypatch, selection: str
+) -> None:
+    service, _ = _service(
+        tmp_path,
+        voice_engine="auto" if selection == "settings" else "rvc",
+        rvc_fallback_to_dsp=False,
+    )
+    checkpoint = tmp_path / "contract-only.pth"
+    checkpoint.write_bytes(b"contract-only checkpoint")
+    voice = VoiceProfile(voice_id="selected", name="Selected", model_path=checkpoint)
+    monkeypatch.setattr(
+        VoiceConversionService, "_rvc_runtime_available", staticmethod(lambda: False)
+    )
+
+    result = service.convert(
+        _source(tmp_path, seconds=0.3),
+        voice=voice,
+        output_path=tmp_path / "auto.wav",
+        params=ConversionParams(
+            engine="auto" if selection == "request" else None,
+            f0_method="dsp",
+        ),
+    )
+
+    assert result.engine == "dsp"
+    assert result.device == "cpu"
+    assert any("Runtime de RVC" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("selection", ["request", "settings"])
+def test_forced_rvc_missing_model_is_strict_without_fallback(
+    tmp_path: Path, selection: str
+) -> None:
+    service, _ = _service(
+        tmp_path,
+        voice_engine="rvc" if selection == "settings" else "dsp",
+        rvc_fallback_to_dsp=False,
+    )
+    with pytest.raises(VoiceConversionError, match="checkpoint"):
+        service.convert(
+            _source(tmp_path, seconds=0.3),
+            voice=VoiceProfile(
+                voice_id="missing", name="Missing", model_path=tmp_path / "missing.pth"
+            ),
+            output_path=tmp_path / "strict.wav",
+            params=ConversionParams(engine="rvc" if selection == "request" else None),
+        )
+
+
+@pytest.mark.parametrize(
+    ("requested", "fallback", "expected_engine"),
+    [("rvc", True, "dsp"), ("auto", False, "dsp"), ("rvc", False, None)],
+)
+def test_runtime_import_failure_obeys_fallback_policy(
+    tmp_path: Path, monkeypatch, requested: str, fallback: bool, expected_engine: str | None
+) -> None:
+    service, _ = _service(tmp_path, rvc_fallback_to_dsp=fallback)
+    checkpoint = tmp_path / "contract-only.pth"
+    checkpoint.write_bytes(b"contract-only checkpoint")
+    voice = VoiceProfile(voice_id="selected", name="Selected", model_path=checkpoint)
+    monkeypatch.setattr(
+        VoiceConversionService, "_rvc_runtime_available", staticmethod(lambda: True)
+    )
+
+    def broken_import():
+        raise EngineUnavailableError("Missing runtime dependency")
+
+    monkeypatch.setattr(VoiceConversionService, "_import_rvc", staticmethod(broken_import))
+    kwargs = {
+        "voice": voice,
+        "output_path": tmp_path / "out.wav",
+        "params": ConversionParams(engine=requested, f0_method="dsp"),
+    }
+    source = _source(tmp_path, seconds=0.3)
+    if expected_engine is None:
+        with pytest.raises(EngineUnavailableError):
+            service.convert(source, **kwargs)
+        assert not kwargs["output_path"].exists()
+    else:
+        result = service.convert(source, **kwargs)
+        assert result.engine == expected_engine
+        assert result.device == "cpu"
+        assert any("al importar" in warning for warning in result.warnings)
+
+
+def test_inference_failure_is_not_silently_reported_as_rvc_or_dsp(
+    tmp_path: Path, monkeypatch
+) -> None:
+    service, _ = _service(tmp_path)
+    checkpoint = tmp_path / "contract-only.pth"
+    checkpoint.write_bytes(b"contract-only checkpoint")
+    voice = VoiceProfile(voice_id="selected", name="Selected", model_path=checkpoint)
+    calls = []
+
+    class FailingRuntime:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def load_model(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def set_params(self, **kwargs: object) -> None:
+            pass
+
+        def infer_file(self, source: str, target: str) -> None:
+            calls.extend([Path(source), Path(target)])
+            raise RuntimeError("inference failed")
+
+        def unload_model(self) -> None:
+            calls.append("unloaded")
+
+    monkeypatch.setattr(
+        VoiceConversionService, "_rvc_runtime_available", staticmethod(lambda: True)
+    )
+    monkeypatch.setattr(VoiceConversionService, "_import_rvc", staticmethod(lambda: FailingRuntime))
+    with pytest.raises(VoiceConversionError, match="inference failed"):
+        service.convert(
+            _source(tmp_path, seconds=0.3),
+            voice=voice,
+            output_path=tmp_path / "out.wav",
+            params=ConversionParams(engine="rvc", f0_method="dsp"),
+        )
+
+    assert calls[-1] == "unloaded"
+    assert all(not path.exists() for path in calls[:2])
+    assert not (tmp_path / "out.wav").exists()

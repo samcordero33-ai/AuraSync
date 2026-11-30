@@ -56,6 +56,20 @@ class JobNotFoundError(AuraSyncError):
     code = "job_not_found"
 
 
+class JobConflictError(AuraSyncError):
+    """Trabajo activo o resultado aún no disponible."""
+
+    status_code = 409
+    code = "job_conflict"
+
+
+class JobQueueFullError(AuraSyncError):
+    """La cola local está llena o el worker se está apagando."""
+
+    status_code = 503
+    code = "job_queue_full"
+
+
 class AudioProcessingError(AuraSyncError):
     """Fallo durante la normalización o la separación de pistas."""
 
