@@ -202,7 +202,7 @@ class VoiceConversionService:
             return True
         if engine == "dsp":
             return _has_module("librosa")
-        return _has_module("torch") and self._rvc_runtime_available()
+        return self._rvc_runtime_available()
 
     def describe(self) -> dict[str, object]:
         """Metadatos del motor para ``/health``."""
@@ -542,7 +542,7 @@ class VoiceConversionService:
         engine = requested or self._settings.voice_engine
         if engine in {"rvc", "dsp", "mock"}:
             return engine  # type: ignore[return-value]
-        if _has_module("torch") and self._rvc_runtime_available():
+        if self._rvc_runtime_available():
             return "rvc"
         return "dsp"
 
@@ -704,7 +704,14 @@ class VoiceConversionService:
 
     @staticmethod
     def _rvc_runtime_available() -> bool:
-        return RvcVoiceEngine.runtime_available()
+        """``True`` solo si RVC puede ejecutarse: paquete presente y ``torch`` importable.
+
+        Es el único punto de verdad sobre la viabilidad de RVC. Antes esta condición
+        estaba duplicada en ``_resolve_engine`` y ``engine_ready``; al centralizarla,
+        cualquier test o despliegue que simule el runtime obtiene el mismo veredicto
+        en los dos sitios y no depende de que ``torch`` esté instalado en la máquina.
+        """
+        return _has_module("torch") and RvcVoiceEngine.runtime_available()
 
     @staticmethod
     def _import_rvc() -> type:
