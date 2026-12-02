@@ -5,6 +5,7 @@ import com.aurasync.app.data.repository.NetworkAuraSyncRepository
 import com.aurasync.app.domain.model.ServerConfig
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -201,5 +202,33 @@ class NetworkAuraSyncRepositoryTest {
         val url = repository().absoluteUrl("/api/v1/audio/jobs/abc/mix")
         assertTrue(url.endsWith("/api/v1/audio/jobs/abc/mix"))
         assertTrue(url.startsWith("http://"))
+    }
+
+    /**
+     * Al arrancar, la URL guardada en DataStore llega unos milisegundos después
+     * que el primer ViewModel. Sin esperarla, la primera petición saldría contra
+     * la URL por defecto y la app mostraría un error de conexión inexistente.
+     */
+    @Test
+    fun `waits for the stored configuration before the first request`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"status":"ok","app":"AuraSync","version":"3.0.0"}""",
+            ),
+        )
+        var config = ServerConfig(baseUrl = "http://10.0.2.2:8000/api/v1/", retries = 0)
+        val repository = NetworkAuraSyncRepository(
+            configProvider = { config },
+            awaitConfig = {
+                // Simula la lectura de DataStore: cuando termina, ya hay URL buena.
+                delay(50)
+                config = ServerConfig(baseUrl = server.url("/api/v1/").toString(), retries = 0)
+            },
+        )
+
+        val result = repository.health()
+
+        assertTrue(result is ApiResult.Success)
+        assertEquals("/api/v1/health", server.takeRequest().path)
     }
 }

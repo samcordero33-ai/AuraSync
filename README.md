@@ -153,7 +153,7 @@ aurasync/
 │   │   ├── domain/pipeline/         # DubbingPipeline (subida → mezcla)
 │   │   ├── di/                      # AppContainer manual + MediaPicker
 │   │   └── ui/                      # theme · navigation · components · screens
-│   └── app/src/test/                # 48 tests JVM (MockWebServer, coroutines-test)
+│   └── app/src/test/                # 49 tests JVM (MockWebServer, coroutines-test)
 ├── Dockerfile · docker-compose.yml · Makefile · pyproject.toml · .env.example
 ├── requirements.txt                 # runtime (torch + demucs + whisperx + faiss)
 ├── requirements-rvc.txt             # extra opcional: runtime neuronal de RVC
@@ -234,7 +234,7 @@ android/app/src/main/java/com/aurasync/app/
 
 ```bash
 cd android
-./gradlew :app:testDebugUnitTest    # 48 tests JVM
+./gradlew :app:testDebugUnitTest    # 49 tests JVM (+5 de integración)
 ./gradlew :app:lintDebug
 ./gradlew :app:assembleDebug        # APK en app/build/outputs/apk/debug/
 ```
@@ -287,7 +287,7 @@ queda registrado como `FAILED` con ese error, nunca como completado.
 
 ### Tests
 
-48 tests JVM, sin emulador:
+49 tests JVM, sin emulador (54 con `AURASYNC_LIVE_URL`):
 
 - `DubbingPipelineTest` — orden de llamadas, corte en la primera etapa fallida,
   propagación de avisos del servidor.
@@ -299,6 +299,13 @@ queda registrado como `FAILED` con ese error, nunca como completado.
   que se muestra en cada caso.
 - `ConnectionDoctorTest` — diagnóstico completo contra un servidor HTTP de juguete
   y contra un puerto cerrado.
+- `LiveBackendTest` — integración opcional contra un backend real: `/health`,
+  perfiles, diagnóstico y **pipeline completo** (subida → mezcla) por HTTP.
+  Sin `AURASYNC_LIVE_URL` se marca como *skipped*, así que CI no lo necesita:
+  ```bash
+  AURASYNC_ENGINE=mock uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 &
+  cd android && AURASYNC_LIVE_URL=http://127.0.0.1:8000 ./gradlew :app:testDebugUnitTest
+  ```
 - `BaseUrlTest` — normalización de lo que el usuario escribe (`10.0.2.2:8000`).
 
 ---
@@ -1154,7 +1161,7 @@ pytest --cov=backend --cov-report=term-missing
 - CI: `.github/workflows/backend-ci.yml` ejecuta `ruff check`, `ruff format --check`,
   `pytest` con cobertura y un E2E real contra Uvicorn (subida → separación →
   transcripción → traducción → `202` → polling → mezcla) en cada push/PR a `main`
-  y `develop`. La app Android aporta **48 tests JVM** que corre
+  y `develop`. La app Android aporta **49 tests JVM** que corre
   `.github/workflows/android-release.yml`.
 
 ---

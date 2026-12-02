@@ -10,11 +10,13 @@ import com.aurasync.app.data.repository.AuraSyncRepository
 import com.aurasync.app.data.repository.NetworkAuraSyncRepository
 import com.aurasync.app.domain.model.ServerConfig
 import com.aurasync.app.domain.pipeline.DubbingPipeline
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Contenedor de dependencias manual (sin Hilt).
@@ -36,14 +38,23 @@ class AppContainer(context: Context) {
     /**
      * Espejo en memoria de la configuración para que el cliente Retrofit pueda
      * reconstruirse de forma síncrona cuando cambia la URL base.
+     *
+     * Arranca con el valor por defecto de compilación, pero [configReady] impide
+     * que la primera petición salga antes de leer la URL guardada: si no, el
+     * primer arranque tras cambiar de red usaría la dirección equivocada.
      */
     private val configState = MutableStateFlow(
         ServerConfig(baseUrl = BuildConfig.DEFAULT_BASE_URL),
     )
 
+    private val configReady = CompletableDeferred<Unit>()
+
     init {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            settingsStore.config.collect { configState.value = it }
+            settingsStore.config.collect {
+                configState.value = it
+                configReady.complete(Unit)
+            }
         }
     }
 
@@ -51,6 +62,7 @@ class AppContainer(context: Context) {
         NetworkAuraSyncRepository(
             configProvider = { configState.value },
             debugLogging = BuildConfig.DEBUG,
+            awaitConfig = { withTimeoutOrNull(CONFIG_WAIT_MS) { configReady.await() } },
         )
     }
 
@@ -59,5 +71,11 @@ class AppContainer(context: Context) {
     /** Refleja de inmediato un cambio de configuración guardado en Ajustes. */
     fun onConfigSaved(config: ServerConfig) {
         configState.value = config
+        configReady.complete(Unit)
+    }
+
+    private companion object {
+        /** Tope de espera: si DataStore no responde, la app reintenta con lo que tenga. */
+        const val CONFIG_WAIT_MS = 2_000L
     }
 }

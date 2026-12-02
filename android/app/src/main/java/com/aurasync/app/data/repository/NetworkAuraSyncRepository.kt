@@ -55,6 +55,14 @@ import retrofit2.HttpException
 class NetworkAuraSyncRepository(
     private val configProvider: () -> ServerConfig,
     private val debugLogging: Boolean = false,
+    /**
+     * Suspende hasta que la configuración persistida esté disponible.
+     *
+     * Al arrancar, la URL guardada en DataStore tarda unos milisegundos en llegar;
+     * sin esta espera la primera petición saldría contra la URL por defecto y la
+     * app mostraría un error de conexión falso aunque todo esté bien configurado.
+     */
+    private val awaitConfig: suspend () -> Unit = {},
 ) : AuraSyncRepository {
 
     private val gson = Gson()
@@ -70,7 +78,8 @@ class NetworkAuraSyncRepository(
     // ------------------------------------------------------------------
     // Construcción perezosa del cliente
     // ------------------------------------------------------------------
-    private fun api(): AuraSyncApi {
+    private suspend fun api(): AuraSyncApi {
+        awaitConfig()
         val config = configProvider()
         cached?.let { (cachedConfig, api) -> if (cachedConfig == config) return api }
         return synchronized(this) {
