@@ -137,7 +137,7 @@ aurasync/
 │   │       ├── f0.py                    # ★ curva de tono (RMVPE/CREPE/PYIN/DSP)
 │   │       ├── audio_io.py              # ★ E/S de audio unificada
 │   │       └── timeline.py              # utilidades de marcas por palabra
-│   └── tests/                       # 232 tests (motores mock, sin torch)
+│   └── tests/                       # 234 tests (motores mock, sin torch)
 ├── models/voices/                   # perfiles: voices.json · *.pth · *.index · referencias
 ├── scripts/
 │   ├── smoke_test.py                # E2E: subida → separación → transcripción → traducción
@@ -153,7 +153,7 @@ aurasync/
 │   │   ├── domain/pipeline/         # DubbingPipeline (subida → mezcla)
 │   │   ├── di/                      # AppContainer manual + MediaPicker
 │   │   └── ui/                      # theme · navigation · components · screens
-│   └── app/src/test/                # 29 tests JVM (MockWebServer, coroutines-test)
+│   └── app/src/test/                # 48 tests JVM (MockWebServer, coroutines-test)
 ├── Dockerfile · docker-compose.yml · Makefile · pyproject.toml · .env.example
 ├── requirements.txt                 # runtime (torch + demucs + whisperx + faiss)
 ├── requirements-rvc.txt             # extra opcional: runtime neuronal de RVC
@@ -957,7 +957,7 @@ lint ──┬──▶ tests ──▶ docker (solo main / manual)
 | Job | Contenido |
 |---|---|
 | **lint** | `ruff check .` y `ruff format --check .` |
-| **tests** | Los **232 tests** con `--cov` y JUnit XML: API de audio, transcripción/traducción, cola asíncrona (`202`, `queued`/`processing`/`completed`/`failed`, 409/503), conversión y mezcla |
+| **tests** | Los **234 tests** con `--cov` y JUnit XML: API de audio, transcripción/traducción, cola asíncrona (`202`, `queued`/`processing`/`completed`/`failed`, 409/503), conversión y mezcla |
 | **e2e** | Arranca `uvicorn --workers 1` con motores `mock`, genera un tono y ejecuta `scripts/dubbing_pipeline.py`: subida → separación → transcripción → traducción → `POST /voice/convert` (202) → polling de `GET /jobs/{job_id}` → mezcla. Verifica que los cuatro WAV existan y sube la salida como artefacto |
 | **docker** | `docker build` sin push, solo en `main` o manual: la imagen descarga torch (~800 MB) y no debe penalizar cada PR |
 
@@ -1140,7 +1140,7 @@ pip install -r requirements-ci.txt
 pytest --cov=backend --cov-report=term-missing
 ```
 
-- **232 tests** (~80 s, 88 % de cobertura) sin torch, sin WhisperX y sin pesos de
+- **234 tests** (~80 s, 88 % de cobertura) sin torch, sin WhisperX y sin pesos de
   RVC: motores `mock`/`dsp`, audio sintético generado en el propio test y
   proveedor de traducción `passthrough`.
 - Cubren: API de audio, transcripción, traducción, conversión de voz y mezcla por
@@ -1154,7 +1154,7 @@ pytest --cov=backend --cov-report=term-missing
 - CI: `.github/workflows/backend-ci.yml` ejecuta `ruff check`, `ruff format --check`,
   `pytest` con cobertura y un E2E real contra Uvicorn (subida → separación →
   transcripción → traducción → `202` → polling → mezcla) en cada push/PR a `main`
-  y `develop`. La app Android aporta **29 tests JVM** que corre
+  y `develop`. La app Android aporta **48 tests JVM** que corre
   `.github/workflows/android-release.yml`.
 
 ---
