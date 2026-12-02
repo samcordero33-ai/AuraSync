@@ -63,14 +63,24 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Instalar plataforma 34 y build-tools
+      - name: Instalar Android SDK 34
+        # Sin android-actions/setup-android: ese action ejecuta `sdkmanager tools`
+        # y el paquete `tools` ya no existe en el repositorio de Android, así que
+        # falla en las imágenes nuevas. El runner ya trae cmdline-tools; solo
+        # faltan la plataforma y las build-tools que usa el proyecto.
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" > /dev/null
-          sdkmanager --list_installed | sed -n '1,12p'
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "${SDKMANAGER}" ]; then
+            SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1)"
+          fi
+          test -x "${SDKMANAGER}" || { echo "no se encontró sdkmanager en ${ANDROID_HOME}"; exit 1; }
+          echo "sdkmanager: ${SDKMANAGER}"
+          yes | "${SDKMANAGER}" --licenses > /dev/null || true
+          "${SDKMANAGER}" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          ls "${ANDROID_HOME}/platforms" "${ANDROID_HOME}/build-tools"
 
       - name: Setup Gradle (con caché)
         uses: gradle/actions/setup-gradle@v4
