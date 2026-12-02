@@ -234,7 +234,7 @@ android/app/src/main/java/com/aurasync/app/
 
 ```bash
 cd android
-./gradlew :app:testDebugUnitTest    # 29 tests JVM
+./gradlew :app:testDebugUnitTest    # 48 tests JVM
 ./gradlew :app:lintDebug
 ./gradlew :app:assembleDebug        # APK en app/build/outputs/apk/debug/
 ```
@@ -251,6 +251,28 @@ Cada push a `main` y cada tag `v*` publica el APK en
 compilar para probarla en un teléfono. Los detalles están en
 [CI/CD y Releases](#cicd-y-releases).
 
+### Cuando la app no conecta
+
+La app distingue **no llegar** de **tardar**, porque se arreglan de forma distinta:
+
+| Síntoma en la app | Causa habitual | Solución |
+|---|---|---|
+| «No se pudo abrir la conexión con …» tras ~10 s | El backend escucha solo en `127.0.0.1`, el firewall bloquea el puerto o la IP es de otra red | `make run` (usa `--host 0.0.0.0`) y `make url` para ver la IP correcta |
+| «No se encontró el servidor …» | Nombre mal escrito o sin red | Revisar la URL base en Ajustes |
+| «El servidor tardó demasiado en responder» | Un trabajo largo de verdad (separación, conversión) | Es informativo: el servidor sigue trabajando y el resultado aparece en Proyectos |
+| «Respondió 404» en el diagnóstico | La URL apunta a otro servicio del puerto | La URL debe terminar en `/api/v1/` |
+
+**Diagnóstico de conexión** (Ajustes → *Analizar conexión*) comprueba en orden
+URL → nombre → TCP → `/ping` → `/health`, muestra los milisegundos de cada paso y
+el primero que falla, con el consejo concreto para ese caso.
+
+Equivalente sin la app, desde el navegador del dispositivo:
+
+```
+http://<host>:8000/api/v1/ping      → {"status":"ok",...} si hay red
+http://<host>:8000/api/v1/health    → estado de los motores
+```
+
 ### Flujo con `job_id`
 
 1. `POST /audio/upload` → `job_id`.
@@ -265,7 +287,7 @@ queda registrado como `FAILED` con ese error, nunca como completado.
 
 ### Tests
 
-29 tests JVM, sin emulador:
+48 tests JVM, sin emulador:
 
 - `DubbingPipelineTest` — orden de llamadas, corte en la primera etapa fallida,
   propagación de avisos del servidor.
@@ -273,6 +295,10 @@ queda registrado como `FAILED` con ese error, nunca como completado.
   multipart con progreso, sondeo hasta `completed`, mapeo de `503` y reintentos.
 - `NewDubbingViewModelTest` / `SettingsViewModelTest` — estado de la UI,
   historial y validación de la URL.
+- `ApiErrorTest` — distingue «no llego» (sin reintentos) de «tarda», y el consejo
+  que se muestra en cada caso.
+- `ConnectionDoctorTest` — diagnóstico completo contra un servidor HTTP de juguete
+  y contra un puerto cerrado.
 - `BaseUrlTest` — normalización de lo que el usuario escribe (`10.0.2.2:8000`).
 
 ---
@@ -306,17 +332,39 @@ pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2,<3.0" "
 pip install -r requirements.txt
 
 cp .env.example .env
-uvicorn backend.app.main:app --reload --port 8000
+uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
 Abre **http://127.0.0.1:8000/docs** (Swagger UI).
 
+> **`--host 0.0.0.0` no es opcional si vas a usar la app Android.** Con el valor
+> por defecto (`127.0.0.1`) el servidor solo escucha en la propia máquina: el
+> emulador (`10.0.2.2`) y cualquier móvil de la red local se quedan esperando
+> hasta el *timeout* de conexión. `make dev` y `make run` ya lo incluyen.
+
 > **Sin GPU / sin ganas de descargar modelos:**
 > ```bash
 > AURASYNC_ENGINE=mock AURASYNC_TRANSCRIPTION_ENGINE=mock \
-> AURASYNC_TRANSLATION_PROVIDER=passthrough uvicorn backend.app.main:app --reload
+> AURASYNC_TRANSLATION_PROVIDER=passthrough uvicorn backend.app.main:app --reload --host 0.0.0.0
 > ```
 > Devuelve pistas y transcripciones sintéticas para probar el flujo completo al instante.
+
+### ¿Qué URL pongo en la app?
+
+```bash
+make url          # imprime las URL válidas para este equipo y comprueba el puerto
+```
+
+| Dónde corre la app | URL base |
+|---|---|
+| Emulador de Android Studio | `http://10.0.2.2:8000/api/v1/` |
+| Genymotion | `http://10.0.3.2:8000/api/v1/` |
+| Móvil o tablet real (misma Wi-Fi) | `http://<IP-del-PC>:8000/api/v1/` |
+| Navegador del propio PC | `http://127.0.0.1:8000/api/v1/` |
+
+Comprobación rápida, sin la app: abrir `http://<host>:8000/api/v1/ping` en el
+navegador del dispositivo. Si no devuelve `{"status":"ok"}` el problema es de red,
+no de la app.
 
 ---
 
@@ -372,6 +420,18 @@ python scripts/dubbing_pipeline.py --file entrevista.mp4 --voice narrador   # fa
 ## API
 
 Base: `http://127.0.0.1:8000` · Documentación interactiva: `/docs`
+
+### `GET /ping`
+
+Señal de vida mínima: responde `200` sin tocar motores, disco ni modelos.
+
+```json
+{ "status": "ok", "app": "AuraSync API", "version": "0.1.0", "uptime_seconds": 6.99 }
+```
+
+Sirve para separar **"no llego al servidor"** de **"el servidor está degradado"**:
+la app Android la usa como tercera comprobación de su diagnóstico de conexión
+(URL → TCP → `/ping` → `/health`). También en `/api/v1/ping`.
 
 ### `GET /health`
 
@@ -666,6 +726,7 @@ curl -X POST localhost:8000/api/v1/audio/mix \
 
 | Método | Ruta | Descripción |
 |---|---|---|
+| `GET` | `/api/v1/ping` | Señal de vida barata (sin motores) |
 | `GET` | `/api/v1/audio/jobs/{job_id}` | Estado del trabajo y pistas disponibles |
 | `GET` | `/api/v1/audio/jobs/{job_id}/stems/{vocals\|instrumental}` | Descarga el WAV |
 | `GET` | `/api/v1/audio/jobs/{job_id}/transcript` | Recupera la transcripción guardada |

@@ -7,6 +7,9 @@ import com.aurasync.app.data.repository.AuraSyncRepository
 import com.aurasync.app.di.MediaPicker
 import com.aurasync.app.di.PickedMedia
 import com.aurasync.app.domain.model.ConversionOutcome
+import com.aurasync.app.domain.model.DiagnosticLevel
+import com.aurasync.app.domain.model.DiagnosticReport
+import com.aurasync.app.domain.model.DiagnosticStep
 import com.aurasync.app.domain.model.MixOutcome
 import com.aurasync.app.domain.model.ProjectRecord
 import com.aurasync.app.domain.model.ServerConfig
@@ -40,6 +43,7 @@ class FakeRepository(
     var convertRequestResult: ApiResult<String> = ApiResult.Success("job-1"),
     var conversionResult: ApiResult<ConversionOutcome> = ApiResult.Success(SAMPLE_CONVERSION),
     var mixResult: ApiResult<MixOutcome> = ApiResult.Success(SAMPLE_MIX),
+    var diagnoseResult: DiagnosticReport = SAMPLE_DIAGNOSTIC,
 ) : AuraSyncRepository {
 
     val calls = mutableListOf<String>()
@@ -117,6 +121,11 @@ class FakeRepository(
         deletedJobId = jobId
     }
 
+    override suspend fun diagnose(): DiagnosticReport {
+        calls += "diagnose"
+        return diagnoseResult
+    }
+
     override fun absoluteUrl(relative: String): String =
         "http://localhost:8000" + (if (relative.startsWith("/")) relative else "/$relative")
 
@@ -161,6 +170,32 @@ class FakeRepository(
             durationMs = 12_000,
             lufs = -16.0,
             peakDbfs = -1.5,
+        )
+
+        val SAMPLE_DIAGNOSTIC = DiagnosticReport(
+            baseUrl = "http://localhost:8000/api/v1/",
+            steps = listOf(
+                DiagnosticStep("URL", DiagnosticLevel.OK, "http://localhost:8000/api/v1/"),
+                DiagnosticStep("Nombre", DiagnosticLevel.OK, "localhost → 127.0.0.1", 1),
+                DiagnosticStep("TCP localhost:8000", DiagnosticLevel.OK, "Puerto abierto.", 2),
+                DiagnosticStep("HTTP /ping", DiagnosticLevel.OK, "200 · AuraSync v3.0.0", 3),
+                DiagnosticStep("HTTP /health", DiagnosticLevel.OK, "ok · htdemucs", 4),
+            ),
+        )
+
+        val SAMPLE_FAILED_DIAGNOSTIC = DiagnosticReport(
+            baseUrl = "http://10.0.2.2:8000/api/v1/",
+            steps = listOf(
+                DiagnosticStep("URL", DiagnosticLevel.OK, "http://10.0.2.2:8000/api/v1/"),
+                DiagnosticStep("Nombre", DiagnosticLevel.OK, "10.0.2.2 → 10.0.2.2", 1),
+                DiagnosticStep(
+                    "TCP 10.0.2.2:8000",
+                    DiagnosticLevel.FAIL,
+                    "Sin respuesta en 5 s: los paquetes se pierden.",
+                    5_000,
+                ),
+            ),
+            advice = listOf("El puerto 8000 no es alcanzable desde este dispositivo."),
         )
     }
 }

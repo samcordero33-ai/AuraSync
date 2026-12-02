@@ -166,6 +166,15 @@ class HealthResponse(BaseModel):
     storage: StorageInfo
 
 
+class PingResponse(BaseModel):
+    """Respuesta de ``GET /ping``: señal de vida sin tocar los motores."""
+
+    status: Literal["ok"]
+    app: str
+    version: str
+    uptime_seconds: float
+
+
 class ErrorResponse(BaseModel):
     """Formato uniforme de error de la API."""
 

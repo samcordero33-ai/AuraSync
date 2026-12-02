@@ -12,8 +12,15 @@ import com.google.gson.annotations.SerializedName
 // ---------------------------------------------------------------------------
 // Salud del servidor
 // ---------------------------------------------------------------------------
-data class HealthDto(
+/** Respuesta de `GET /ping`: señal de vida sin comprobar motores. */
+data class PingDto(
     val status: String,
+    val app: String? = null,
+    val version: String? = null,
+    val uptimeSeconds: Double = 0.0,
+)
+
+data class HealthDto(    val status: String,
     val app: String,
     val version: String,
     val environment: String? = null,

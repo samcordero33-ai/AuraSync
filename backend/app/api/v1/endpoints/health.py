@@ -13,6 +13,7 @@ from ....schemas.audio import (
     EngineInfo,
     HealthResponse,
     MixerInfo,
+    PingResponse,
     StorageInfo,
     TranscriptionInfo,
     TranslationInfo,
@@ -34,6 +35,30 @@ from ...deps import (
 )
 
 router = APIRouter(tags=["Sistema"])
+
+
+@router.get(
+    "/ping",
+    response_model=PingResponse,
+    summary="Señal de vida del servidor",
+    description=(
+        "Respuesta mínima y barata (sin comprobar motores ni disco) para separar "
+        "'no llego al servidor' de 'el servidor está degradado'. La app Android la "
+        "usa como primer paso del diagnóstico de conexión."
+    ),
+)
+def ping(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings_dep)],
+) -> PingResponse:
+    """Responde `ok` en cuanto el proceso HTTP está vivo."""
+    started_at: float = getattr(request.app.state, "started_at", time.perf_counter())
+    return PingResponse(
+        status="ok",
+        app=settings.app_name,
+        version=settings.version,
+        uptime_seconds=round(time.perf_counter() - started_at, 2),
+    )
 
 
 @router.get(

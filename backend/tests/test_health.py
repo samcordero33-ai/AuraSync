@@ -32,6 +32,29 @@ def test_health_available_under_api_prefix(client: TestClient) -> None:
     assert client.get("/api/v1/health").status_code == 200
 
 
+def test_ping_is_cheap_and_available_under_api_prefix(client: TestClient) -> None:
+    response = client.get("/api/v1/ping")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["version"]
+    assert body["uptime_seconds"] >= 0
+
+
+def test_ping_does_not_touch_the_engines(client: TestClient, monkeypatch) -> None:
+    """``/ping`` debe responder aunque los motores estén caídos."""
+    from backend.app.services.voice_conversion_service import VoiceConversionService
+
+    def boom(self):  # pragma: no cover - solo se ejecuta si se llama
+        raise AssertionError("/ping no debe describir motores")
+
+    monkeypatch.setattr(VoiceConversionService, "describe", boom)
+    monkeypatch.setattr(VoiceConversionService, "engine_ready", boom)
+
+    assert client.get("/api/v1/ping").status_code == 200
+
+
 def test_root_exposes_links(client: TestClient) -> None:
     body = client.get("/").json()
 

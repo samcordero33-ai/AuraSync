@@ -5,6 +5,7 @@ import com.aurasync.app.core.ApiResult
 import com.aurasync.app.data.remote.ApiFactory
 import com.aurasync.app.data.remote.AuraSyncApi
 import com.aurasync.app.data.remote.BaseUrl
+import com.aurasync.app.data.remote.ConnectionDoctor
 import com.aurasync.app.data.remote.ProgressRequestBody
 import com.aurasync.app.data.remote.dto.ApiErrorDto
 import com.aurasync.app.data.remote.dto.ConvertRequestDto
@@ -17,6 +18,9 @@ import com.aurasync.app.data.remote.dto.TranscriptSegmentDto
 import com.aurasync.app.data.remote.dto.TranslateRequestDto
 import com.aurasync.app.data.remote.dto.WordDto
 import com.aurasync.app.domain.model.ConversionOutcome
+import com.aurasync.app.domain.model.DiagnosticLevel
+import com.aurasync.app.domain.model.DiagnosticReport
+import com.aurasync.app.domain.model.DiagnosticStep
 import com.aurasync.app.domain.model.MixOutcome
 import com.aurasync.app.domain.model.ServerConfig
 import com.aurasync.app.domain.model.ServerHealth
@@ -29,7 +33,9 @@ import com.aurasync.app.domain.model.Word
 import com.google.gson.Gson
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import retrofit2.HttpException
@@ -288,6 +294,24 @@ class NetworkAuraSyncRepository(
         runCatching { api().deleteJob(jobId) }
     }
 
+    override suspend fun diagnose(): DiagnosticReport = withContext(Dispatchers.IO) {
+        // El diagnóstico usa su propio cliente de vida corta: no debe heredar el
+        // timeout de 600 s pensado para trabajos largos.
+        runCatching { ConnectionDoctor(configProvider().baseUrl).run() }
+            .getOrElse { error ->
+                DiagnosticReport(
+                    baseUrl = configProvider().baseUrl,
+                    steps = listOf(
+                        DiagnosticStep(
+                            label = "Diagnóstico",
+                            level = DiagnosticLevel.FAIL,
+                            detail = error.message ?: "Fallo inesperado al analizar la conexión.",
+                        ),
+                    ),
+                )
+            }
+    }
+
     // ------------------------------------------------------------------
     // Utilidades
     // ------------------------------------------------------------------
@@ -298,7 +322,9 @@ class NetworkAuraSyncRepository(
     } catch (http: HttpException) {
         ApiResult.Failure(httpError(http))
     } catch (throwable: Throwable) {
-        ApiResult.Failure(ApiError.from(throwable))
+        // El mensaje necesita saber *qué* dirección falló: "sin conexión" a secas
+        // no dice nada cuando hay dos servidores en juego.
+        ApiResult.Failure(ApiError.from(throwable, target = configProvider().baseUrl))
     }
 
     private fun httpError(exception: HttpException): ApiError {

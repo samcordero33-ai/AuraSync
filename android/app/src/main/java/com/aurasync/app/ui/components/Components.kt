@@ -212,6 +212,7 @@ private fun CircleIcon(color: Color, content: @Composable () -> Unit) {
 fun ErrorBanner(
     message: String,
     modifier: Modifier = Modifier,
+    hint: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
@@ -226,12 +227,21 @@ fun ErrorBanner(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = AuraColors.Danger,
-                modifier = Modifier.weight(1f),
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AuraColors.Danger,
+                )
+                if (!hint.isNullOrBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AuraColors.Silver,
+                    )
+                }
+            }
             if (actionLabel != null && onAction != null) {
                 Text(
                     text = actionLabel,

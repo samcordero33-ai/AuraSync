@@ -6,6 +6,7 @@ import com.aurasync.app.data.remote.dto.JobAcceptedDto
 import com.aurasync.app.data.remote.dto.JobStatusDto
 import com.aurasync.app.data.remote.dto.MixRequestDto
 import com.aurasync.app.data.remote.dto.MixResponseDto
+import com.aurasync.app.data.remote.dto.PingDto
 import com.aurasync.app.data.remote.dto.SeparateRequestDto
 import com.aurasync.app.data.remote.dto.SeparationResponseDto
 import com.aurasync.app.data.remote.dto.TranscribeRequestDto
@@ -30,6 +31,10 @@ import retrofit2.http.Path
  * `Dispatcher` de OkHttp y la UI nunca bloquea el hilo principal.
  */
 interface AuraSyncApi {
+
+    /** Señal de vida barata: sirve para separar "no llego" de "está degradado". */
+    @GET("ping")
+    suspend fun ping(): PingDto
 
     @GET("health")
     suspend fun health(): HealthDto

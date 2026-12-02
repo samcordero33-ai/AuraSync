@@ -2,6 +2,7 @@ package com.aurasync.app.data.repository
 
 import com.aurasync.app.core.ApiResult
 import com.aurasync.app.domain.model.ConversionOutcome
+import com.aurasync.app.domain.model.DiagnosticReport
 import com.aurasync.app.domain.model.MixOutcome
 import com.aurasync.app.domain.model.ServerHealth
 import com.aurasync.app.domain.model.Transcript
@@ -59,6 +60,14 @@ interface AuraSyncRepository {
     suspend fun mix(jobId: String, format: String = "mp3"): ApiResult<MixOutcome>
 
     suspend fun deleteJob(jobId: String)
+
+    /**
+     * Analiza la conexión paso a paso (URL → DNS → TCP → HTTP → motores).
+     *
+     * No lanza excepciones: devuelve un informe con el primer punto que falla y
+     * consejos concretos, para que Ajustes pueda decir *dónde* se rompe.
+     */
+    suspend fun diagnose(): DiagnosticReport
 
     /** Convierte una ruta relativa de la API en URL absoluta descargable. */
     fun absoluteUrl(relative: String): String

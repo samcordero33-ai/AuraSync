@@ -2,7 +2,11 @@
 
 Arranque en desarrollo::
 
-    uvicorn backend.app.main:app --reload --port 8000
+    uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000
+
+``--host 0.0.0.0`` no es opcional si la app Android va a conectarse: con el
+valor por defecto (``127.0.0.1``) el emulador (``10.0.2.2``) y cualquier móvil de
+la red local se quedan esperando hasta el *timeout* de conexión.
 
 La aplicación se construye con el patrón *factory* (``create_app``) para poder
 inyectar una configuración distinta en tests sin tocar variables globales.

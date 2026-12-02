@@ -6,6 +6,7 @@ import com.aurasync.app.core.ApiResult
 import com.aurasync.app.data.local.SettingsStore
 import com.aurasync.app.data.remote.BaseUrl
 import com.aurasync.app.data.repository.AuraSyncRepository
+import com.aurasync.app.domain.model.DiagnosticReport
 import com.aurasync.app.domain.model.ServerConfig
 import com.aurasync.app.domain.model.ServerHealth
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,9 +23,12 @@ data class SettingsUiState(
     val engine: String = "auto",
     val urlError: String? = null,
     val testing: Boolean = false,
+    val diagnosing: Boolean = false,
     val health: ServerHealth? = null,
+    val report: DiagnosticReport? = null,
     val message: String? = null,
     val error: String? = null,
+    val errorHint: String? = null,
     val savedAt: Long? = null,
 )
 
@@ -59,7 +63,9 @@ class SettingsViewModel(
         }
     }
 
-    fun onBaseUrlChange(value: String) = _state.update { it.copy(baseUrl = value, urlError = null) }
+    fun onBaseUrlChange(value: String) = _state.update {
+        it.copy(baseUrl = value, urlError = null, error = null, errorHint = null, report = null)
+    }
 
     fun onTimeoutChange(value: String) = _state.update { it.copy(timeoutSeconds = value.filter(Char::isDigit)) }
 
@@ -67,7 +73,9 @@ class SettingsViewModel(
 
     fun onEngineChange(value: String) = _state.update { it.copy(engine = value) }
 
-    fun dismissMessage() = _state.update { it.copy(message = null, error = null) }
+    fun dismissMessage() = _state.update {
+        it.copy(message = null, error = null, errorHint = null, report = null)
+    }
 
     fun save(testAfterSave: Boolean = false) {
         val current = _state.value
@@ -105,7 +113,7 @@ class SettingsViewModel(
     /** Consulta `/health` con la configuración ya guardada. */
     fun probe() {
         if (_state.value.testing) return
-        _state.update { it.copy(testing = true, error = null, message = null, health = null) }
+        _state.update { it.copy(testing = true, error = null, errorHint = null, message = null, health = null) }
         viewModelScope.launch {
             when (val result = repository.health()) {
                 is ApiResult.Success -> _state.update {
@@ -113,8 +121,36 @@ class SettingsViewModel(
                 }
 
                 is ApiResult.Failure -> _state.update {
-                    it.copy(testing = false, error = result.error.message)
+                    it.copy(
+                        testing = false,
+                        error = result.error.message,
+                        errorHint = result.error.hint,
+                    )
                 }
+            }
+        }
+    }
+
+    /**
+     * Analiza la conexión paso a paso.
+     *
+     * Es lo que se pulsa cuando "Guardar y probar" falla: distingue entre "el
+     * servidor no existe en esa IP", "el puerto está cerrado" y "el servidor está
+     * pero degradado", que se arreglan de formas muy distintas.
+     */
+    fun diagnose() {
+        if (_state.value.diagnosing) return
+        _state.update { it.copy(diagnosing = true, error = null, errorHint = null, message = null) }
+        viewModelScope.launch {
+            val report = repository.diagnose()
+            _state.update {
+                it.copy(
+                    diagnosing = false,
+                    report = report,
+                    error = report.firstFailure?.let { step -> "${step.label}: ${step.detail}" },
+                    errorHint = report.firstFailure?.let { report.advice.firstOrNull() },
+                    message = if (report.reachable) "Diagnóstico completado: el servidor responde." else null,
+                )
             }
         }
     }

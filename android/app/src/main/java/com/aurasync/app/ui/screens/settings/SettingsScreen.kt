@@ -1,7 +1,9 @@
 package com.aurasync.app.ui.screens.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -24,6 +27,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -31,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurasync.app.di.AppContainer
 import com.aurasync.app.di.ViewModelFactories
+import com.aurasync.app.domain.model.DiagnosticLevel
 import com.aurasync.app.domain.model.ServerConfig
 import com.aurasync.app.ui.components.ErrorBanner
 import com.aurasync.app.ui.components.MetaRow
@@ -71,7 +76,12 @@ fun SettingsScreen(container: AppContainer) {
         )
 
         if (state.error != null) {
-            ErrorBanner(message = state.error.orEmpty())
+            ErrorBanner(
+                message = state.error.orEmpty(),
+                hint = state.errorHint,
+                actionLabel = if (state.diagnosing) null else "Diagnóstico",
+                onAction = { viewModel.diagnose() },
+            )
         }
         if (state.message != null) {
             StatusChip(text = state.message.orEmpty(), color = AuraColors.Success)
@@ -207,6 +217,56 @@ fun SettingsScreen(container: AppContainer) {
             }
         }
 
+        // ------------------------------------------------------------ Diagnóstico
+        SectionCard(
+            title = "Diagnóstico de conexión",
+            subtitle = "Comprueba URL, red, puerto y motores uno por uno",
+        ) {
+            Button(
+                onClick = { viewModel.diagnose() },
+                enabled = !state.diagnosing,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AuraColors.Graphite,
+                    contentColor = AuraColors.Celeste,
+                ),
+            ) {
+                if (state.diagnosing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = AuraColors.Celeste,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.size(8.dp))
+                }
+                Text(if (state.diagnosing) "Analizando…" else "Analizar conexión")
+            }
+
+            val report = state.report
+            if (report != null) {
+                Spacer(Modifier.height(14.dp))
+                report.steps.forEach { step ->
+                    DiagnosticRow(
+                        label = step.label,
+                        detail = step.detail,
+                        millis = step.millis,
+                        level = step.level,
+                    )
+                }
+                if (report.advice.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    report.advice.forEach { tip ->
+                        Text(
+                            text = "• $tip",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AuraColors.Silver,
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         Text(
             text = "En el emulador, 10.0.2.2 apunta a la máquina anfitriona. " +
                 "En un dispositivo físico usa la IP de tu equipo en la red local.",
@@ -214,6 +274,58 @@ fun SettingsScreen(container: AppContainer) {
             color = AuraColors.SilverMuted,
             modifier = Modifier.padding(bottom = 12.dp),
         )
+    }
+}
+
+@Composable
+private fun DiagnosticRow(
+    label: String,
+    detail: String,
+    millis: Long?,
+    level: DiagnosticLevel,
+) {
+    val color = when (level) {
+        DiagnosticLevel.OK -> AuraColors.Success
+        DiagnosticLevel.WARN -> AuraColors.Warning
+        DiagnosticLevel.FAIL -> AuraColors.Danger
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .size(8.dp)
+                .background(color, CircleShape),
+        )
+        Spacer(Modifier.size(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = AuraColors.White,
+                )
+                if (millis != null) {
+                    Text(
+                        text = "$millis ms",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AuraColors.SilverMuted,
+                    )
+                }
+            }
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = AuraColors.Silver,
+            )
+        }
     }
 }
 

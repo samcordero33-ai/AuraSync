@@ -104,6 +104,7 @@ fun NewDubbingScreen(
         if (state.error != null) {
             ErrorBanner(
                 message = state.error.orEmpty(),
+                hint = state.errorHint,
                 actionLabel = if (state.voices.isEmpty() && !state.running) "Reintentar" else null,
                 onAction = if (state.voices.isEmpty() && !state.running) {
                     { viewModel.loadVoices() }
@@ -209,6 +210,7 @@ fun NewDubbingScreen(
                 voices = state.voices.map { Triple(it.id, it.name, it.badge) },
                 selectedId = state.selectedVoiceId,
                 loading = state.voicesLoading,
+                error = state.voicesError,
                 onSelect = viewModel::selectVoice,
                 onRefresh = viewModel::loadVoices,
             )
@@ -422,11 +424,18 @@ private fun VoiceSelector(
     voices: List<Triple<String, String, String>>,
     selectedId: String,
     loading: Boolean,
+    error: String?,
     onSelect: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selected = voices.firstOrNull { it.first == selectedId }
+    val placeholder = when {
+        selected != null -> null
+        loading -> "Cargando perfiles…"
+        error != null -> "Sin conexión · toca para reintentar"
+        else -> "Sin perfiles"
+    }
 
     Label("Perfil de voz")
     Box {
@@ -436,7 +445,11 @@ private fun VoiceSelector(
                 .clickableNoRipple { expanded = true },
             color = AuraColors.Graphite,
             shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, AuraColors.Outline),
+            border = BorderStroke(
+                1.dp,
+                if (error != null && voices.isEmpty()) AuraColors.Danger.copy(alpha = 0.55f)
+                else AuraColors.Outline,
+            ),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
@@ -444,9 +457,13 @@ private fun VoiceSelector(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = selected?.second ?: if (loading) "Cargando perfiles…" else "Sin perfiles",
+                        text = selected?.second ?: placeholder.orEmpty(),
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (selected != null) AuraColors.White else AuraColors.SilverMuted,
+                        color = when {
+                            selected != null -> AuraColors.White
+                            error != null && !loading -> AuraColors.Danger
+                            else -> AuraColors.SilverMuted
+                        },
                     )
                     if (selected != null) {
                         Text(
@@ -454,13 +471,29 @@ private fun VoiceSelector(
                             style = MaterialTheme.typography.bodySmall,
                             color = AuraColors.SilverMuted,
                         )
+                    } else if (error != null && !loading) {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AuraColors.SilverMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                Icon(
-                    imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = AuraColors.SilverMuted,
-                )
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = AuraColors.Celeste,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = AuraColors.SilverMuted,
+                    )
+                }
             }
         }
 
@@ -471,7 +504,12 @@ private fun VoiceSelector(
         ) {
             if (voices.isEmpty()) {
                 DropdownMenuItem(
-                    text = { Text("No hay perfiles. Toca para recargar.", color = AuraColors.Silver) },
+                    text = {
+                        Text(
+                            text = if (error != null) "Reintentar conexión" else "No hay perfiles. Toca para recargar.",
+                            color = if (error != null) AuraColors.Danger else AuraColors.Silver,
+                        )
+                    },
                     onClick = {
                         expanded = false
                         onRefresh()

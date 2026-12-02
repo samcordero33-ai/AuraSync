@@ -3,7 +3,7 @@
 PYTHON ?= python3
 PORT   ?= 8000
 
-.PHONY: help install install-dev dev run test test-real lint format clean docker-build docker-up docker-down smoke
+.PHONY: help install install-dev dev run url test test-real lint format clean docker-build docker-up docker-down smoke
 
 help: ## Muestra esta ayuda
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -14,8 +14,11 @@ install: ## Instala dependencias de ejecución (incluye torch + demucs)
 install-dev: ## Instala dependencias de desarrollo (ligeras, sin torch)
 	$(PYTHON) -m pip install -r requirements-ci.txt
 
-dev: ## Arranca el servidor con recarga automática
-	AURASYNC_ENGINE=mock $(PYTHON) -m uvicorn backend.app.main:app --reload --port $(PORT)
+dev: ## Arranca el servidor con recarga (escucha en 0.0.0.0: emulador y móvil)
+	AURASYNC_ENGINE=mock $(PYTHON) -m uvicorn backend.app.main:app --reload --host 0.0.0.0 --port $(PORT)
+
+url: ## Muestra las URL para conectar la app Android
+	$(PYTHON) scripts/show_urls.py --port $(PORT)
 
 run: ## Arranca el servidor con el motor Demucs real
 	$(PYTHON) -m uvicorn backend.app.main:app --host 0.0.0.0 --port $(PORT)

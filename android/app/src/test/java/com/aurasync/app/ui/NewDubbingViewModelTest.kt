@@ -136,4 +136,46 @@ class NewDubbingViewModelTest {
             assertEquals("narrador", model.state.value.selectedVoiceId)
             assertTrue(model.state.value.voices.isNotEmpty())
         }
+
+    @Test
+    fun `a failed catalog leaves the selector in an actionable state`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val repository = FakeRepository(
+                profilesResult = ApiResult.Failure(
+                    ApiError(
+                        kind = ApiError.Kind.UNREACHABLE,
+                        message = "No se pudo abrir la conexión con http://10.0.2.2:8000/api/v1/.",
+                        hint = "10.0.2.2 solo existe dentro del emulador.",
+                    ),
+                ),
+            )
+            val model = viewModel(repository)
+
+            advanceUntilIdle()
+
+            val state = model.state.value
+            assertFalse("el selector no puede quedarse girando para siempre", state.voicesLoading)
+            assertNotNull(state.voicesError)
+            assertEquals("10.0.2.2 solo existe dentro del emulador.", state.voicesErrorHint)
+            assertEquals(state.voicesError, state.error)
+            assertFalse(state.canStart)
+        }
+
+    @Test
+    fun `retrying the catalog clears the previous error`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val repository = FakeRepository(
+                profilesResult = ApiResult.Failure(ApiError(ApiError.Kind.NETWORK, "Sin conexión")),
+            )
+            val model = viewModel(repository)
+            advanceUntilIdle()
+
+            repository.profilesResult = ApiResult.Success(FakeRepository.SAMPLE_VOICES)
+            model.loadVoices()
+            advanceUntilIdle()
+
+            assertNull(model.state.value.voicesError)
+            assertNull(model.state.value.error)
+            assertEquals(2, model.state.value.voices.size)
+        }
 }

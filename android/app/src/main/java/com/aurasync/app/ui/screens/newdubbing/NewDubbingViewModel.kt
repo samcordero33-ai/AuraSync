@@ -26,6 +26,9 @@ data class NewDubbingUiState(
     val importing: Boolean = false,
     val voices: List<VoiceProfile> = emptyList(),
     val voicesLoading: Boolean = false,
+    /** Fallo al cargar el catálogo; se muestra dentro del propio selector. */
+    val voicesError: String? = null,
+    val voicesErrorHint: String? = null,
     val selectedVoiceId: String = "",
     val targetLanguage: String = "es-419",
     val engine: String = "auto",
@@ -36,6 +39,7 @@ data class NewDubbingUiState(
     val conversionStage: String = "",
     val running: Boolean = false,
     val error: String? = null,
+    val errorHint: String? = null,
     val outcome: DubbingOutcome? = null,
     val warnings: List<String> = emptyList(),
 ) {
@@ -67,28 +71,50 @@ class NewDubbingViewModel(
 
     private var activeJobId: String? = null
 
+    /** Último error del catálogo; permite limpiarlo sin borrar fallos del pipeline. */
+    private var lastVoicesError: String? = null
+
     init {
         loadVoices()
     }
 
     fun loadVoices() {
         if (_state.value.voicesLoading) return
-        _state.update { it.copy(voicesLoading = true) }
+        _state.update { it.copy(voicesLoading = true, voicesError = null) }
         viewModelScope.launch {
             when (val result = repository.voiceProfiles()) {
-                is ApiResult.Success -> _state.update { current ->
-                    val voices = result.value
-                    current.copy(
-                        voices = voices,
-                        voicesLoading = false,
-                        selectedVoiceId = current.selectedVoiceId
-                            .takeIf { id -> voices.any { it.id == id } }
-                            ?: voices.firstOrNull()?.id.orEmpty(),
-                    )
+                is ApiResult.Success -> {
+                    val previous = lastVoicesError
+                    lastVoicesError = null
+                    _state.update { current ->
+                        val voices = result.value
+                        current.copy(
+                            voices = voices,
+                            voicesLoading = false,
+                            voicesError = null,
+                            voicesErrorHint = null,
+                            // El banner solo se limpia si el error venía del catálogo:
+                            // un fallo del pipeline debe seguir visible.
+                            error = current.error?.takeUnless { it == previous },
+                            errorHint = if (current.error == previous) null else current.errorHint,
+                            selectedVoiceId = current.selectedVoiceId
+                                .takeIf { id -> voices.any { it.id == id } }
+                                ?: voices.firstOrNull()?.id.orEmpty(),
+                        )
+                    }
                 }
 
-                is ApiResult.Failure -> _state.update {
-                    it.copy(voicesLoading = false, error = result.error.message)
+                is ApiResult.Failure -> {
+                    lastVoicesError = result.error.message
+                    _state.update { current ->
+                        current.copy(
+                            voicesLoading = false,
+                            voicesError = result.error.message,
+                            voicesErrorHint = result.error.hint,
+                            error = if (current.running) current.error else result.error.message,
+                            errorHint = if (current.running) current.errorHint else result.error.hint,
+                        )
+                    }
                 }
             }
         }
@@ -116,7 +142,7 @@ class NewDubbingViewModel(
 
     fun setPitch(semitones: Float) = _state.update { it.copy(pitchShift = semitones) }
 
-    fun dismissError() = _state.update { it.copy(error = null) }
+    fun dismissError() = _state.update { it.copy(error = null, errorHint = null) }
 
     /** Reinicia el formulario conservando la voz elegida y el idioma. */
     fun reset() {
@@ -133,6 +159,7 @@ class NewDubbingViewModel(
                 outcome = null,
                 warnings = emptyList(),
                 error = null,
+                errorHint = null,
             )
         }
     }
@@ -204,6 +231,7 @@ class NewDubbingViewModel(
                         it.copy(
                             running = false,
                             error = result.error.message,
+                            errorHint = result.error.hint,
                             snapshot = it.snapshot.copy(running = false),
                         )
                     }

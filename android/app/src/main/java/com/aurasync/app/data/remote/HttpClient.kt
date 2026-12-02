@@ -106,7 +106,7 @@ object ApiFactory {
     fun okHttp(timeoutSeconds: Long, debugLogging: Boolean): OkHttpClient {
         val builder = OkHttpClient.Builder()
             // La separación y la conversión pueden tardar minutos en CPU.
-            .connectTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
             .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.SECONDS)
@@ -120,6 +120,20 @@ object ApiFactory {
         return builder.build()
     }
 
+    /**
+     * Cliente de vida corta para el diagnóstico de conexión.
+     *
+     * No sirve para el pipeline (los trabajos reales duran minutos), pero aquí
+     * interesa lo contrario: responder en segundos con "no llego" en lugar de
+     * dejar al usuario mirando un spinner.
+     */
+    fun diagnostic(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(DIAGNOSTIC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(DIAGNOSTIC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .callTimeout(DIAGNOSTIC_TIMEOUT_SECONDS + 2, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+
     fun create(baseUrl: String, timeoutSeconds: Long, debugLogging: Boolean): AuraSyncApi =
         Retrofit.Builder()
             .baseUrl(baseUrl)
@@ -127,4 +141,18 @@ object ApiFactory {
             .addConverterFactory(GsonConverterFactory.create(gson))
             .build()
             .create(AuraSyncApi::class.java)
+
+    /** Gson compartido para parsear respuestas sueltas del diagnóstico. */
+    val diagnosticGson: com.google.gson.Gson get() = gson
+
+    /**
+     * Tiempo máximo para abrir el socket TCP.
+     *
+     * Diez segundos es el orden de magnitud de un TCP handshake en una red local
+     * saturada; esperar más solo alarga el error sin cambiar el resultado.
+     */
+    const val CONNECT_TIMEOUT_SECONDS = 10L
+
+    /** Tiempo máximo de cada comprobación del diagnóstico. */
+    const val DIAGNOSTIC_TIMEOUT_SECONDS = 6L
 }
