@@ -1,0 +1,208 @@
+name: Android Release
+
+# Compila la app, ejecuta lint + tests y publica el APK en GitHub Releases.
+#
+#  · push a main      → actualiza la release móvil `latest` (prerelease)
+#  · push de tag v*   → crea la release versionada (ej. v1.0.0)
+#  · workflow_dispatch→ compila y publica; si se indica `version`, crea v<version>
+#  · pull_request     → solo compila y sube el APK como artefacto (sin release)
+#
+# Sin keystore configurado se publica el APK de debug (firmado con la clave de
+# desarrollo, instalable). Con los secretos de firma se publica el release
+# ofuscado y firmado con la clave real.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android-release.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión a publicar (ej. 1.2.0). Vacío = compilación 'latest'."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx3g"
+  ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+  AURASYNC_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+  AURASYNC_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+  AURASYNC_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+  INPUT_VERSION: ${{ inputs.version }}
+
+jobs:
+  build:
+    name: Build · tests · APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write # necesario para crear/actualizar la release
+    defaults:
+      run:
+        working-directory: android
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar plataforma 34 y build-tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          sdkmanager --list_installed | sed -n '1,12p'
+
+      - name: Setup Gradle (con caché)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Permiso de ejecución del wrapper
+        run: chmod +x ./gradlew
+
+      - name: Calcular versión y etiqueta
+        id: version
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="AuraSync ${GITHUB_REF_NAME}"
+            PRERELEASE=false
+          elif [ -n "${INPUT_VERSION}" ]; then
+            VERSION="${INPUT_VERSION#v}"
+            TAG="v${VERSION}"
+            TITLE="AuraSync v${VERSION}"
+            PRERELEASE=false
+          else
+            VERSION="0.0.0-main.${GITHUB_RUN_NUMBER}"
+            TAG="latest"
+            TITLE="AuraSync · compilación de main #${GITHUB_RUN_NUMBER}"
+            PRERELEASE=true
+          fi
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "title=${TITLE}"
+            echo "prerelease=${PRERELEASE}"
+            echo "make_latest=$([ "${PRERELEASE}" = "true" ] && echo false || echo true)"
+          } >> "$GITHUB_OUTPUT"
+          echo "versión ${VERSION} → etiqueta ${TAG} (prerelease=${PRERELEASE})"
+
+      - name: Lint
+        run: ./gradlew :app:lintDebug --stacktrace
+
+      - name: Tests unitarios
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Compilar APK
+        id: apk
+        run: |
+          set -euo pipefail
+          GRADLE_VERSION_ARGS=(
+            "-PaurasyncVersionName=${{ steps.version.outputs.version }}"
+            "-PaurasyncVersionCode=${GITHUB_RUN_NUMBER}"
+          )
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            echo "keystore detectado: se compila release firmado"
+            KEYSTORE="${RUNNER_TEMP}/aurasync-release.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE}"
+            export AURASYNC_KEYSTORE_PATH="${KEYSTORE}"
+            ./gradlew :app:assembleRelease "${GRADLE_VERSION_ARGS[@]}" --stacktrace
+            APK="app/build/outputs/apk/release/app-release.apk"
+            FLAVOR="release firmado"
+          else
+            echo "sin keystore: se publica el APK de debug (instalable)"
+            ./gradlew :app:assembleDebug "${GRADLE_VERSION_ARGS[@]}" --stacktrace
+            APK="app/build/outputs/apk/debug/app-debug.apk"
+            FLAVOR="debug"
+          fi
+
+          test -s "${APK}" || { echo "no se generó el APK en ${APK}"; exit 1; }
+          mkdir -p dist
+          cp "${APK}" dist/AuraSync.apk
+          cp "${APK}" "dist/AuraSync-${{ steps.version.outputs.version }}.apk"
+          (cd dist && sha256sum ./*.apk > SHA256SUMS.txt)
+          echo "flavor=${FLAVOR}" >> "$GITHUB_OUTPUT"
+          ls -lh dist
+
+      - name: Subir APK como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuraSync-${{ steps.version.outputs.version }}
+          path: android/dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Subir informes (tests y lint)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-reports
+          path: |
+            android/app/build/reports/tests/
+            android/app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Preparar notas de la release
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          ## AuraSync ${{ steps.version.outputs.version }}
+
+          APK de la app Android (Kotlin + Jetpack Compose) que consume la API
+          asíncrona del backend FastAPI por \`job_id\`.
+
+          - **Variante:** ${{ steps.apk.outputs.flavor }}
+          - **Commit:** [${{ github.sha }}](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})
+          - **Android:** 8.0+ (API 26), \`targetSdk 34\`
+          - **SHA-256:** ver \`SHA256SUMS.txt\`
+
+          ### Instalar
+          1. Descarga \`AuraSync.apk\` desde *Assets*.
+          2. Permite la instalación desde orígenes desconocidos para el navegador o el gestor de archivos.
+          3. Abre **Ajustes** en la app y apunta la URL del backend, por ejemplo
+             \`http://192.168.1.20:8000/api/v1/\` (el emulador usa \`http://10.0.2.2:8000/api/v1/\`).
+          4. Pulsa **Guardar y probar**: debe responder \`/health\` con \`status: ok\`.
+
+          > El APK no incluye modelos de IA: la separación, la traducción y la
+          > conversión de voz se ejecutan en el backend.
+          EOF
+
+      - name: Publicar en GitHub Releases
+        if: >-
+          github.event_name != 'pull_request' &&
+          (github.ref_type == 'tag' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.title }}
+          body_path: android/release-notes.md
+          files: |
+            android/dist/AuraSync.apk
+            android/dist/SHA256SUMS.txt
+          prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.version.outputs.make_latest }}
+          fail_on_unmatched_files: true
+          generate_release_notes: ${{ github.ref_type == 'tag' }}

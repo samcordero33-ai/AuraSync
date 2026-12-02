@@ -27,7 +27,9 @@ coverage.xml
 !.env.example
 
 # --- Datos de trabajo (nunca se versionan) ---------------------------------
-data/
+# Solo la raíz: `data/` a secas también ignoraría el paquete Kotlin
+# android/app/src/{main,test}/java/com/aurasync/app/data/.
+/data/
 tmp/
 smoke-output/
 *.wav

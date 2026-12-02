@@ -7,6 +7,12 @@ Backend de **doblaje, traducción y clonación de voz con IA de alta fidelidad**
 > traducción adaptada al **español latinoamericano** con ajuste de duración.
 > **Fase 3** — **conversión de voz** Speech-to-Speech (RVC + curva de F0) y
 > **mezcla/masterización** final con el instrumental.
+> **Fase 4** — **app Android** nativa (Kotlin + Compose) que consume la API
+> asíncrona por `job_id` con progreso por etapas.
+> **Fase 5** — **CI/CD**: backend validado en cada push, APK compilado y publicado
+> automáticamente en **GitHub Releases**.
+
+[![Descargar APK](https://img.shields.io/badge/Descargar-AuraSync.apk-2F6BFF?logo=android&logoColor=white)](https://github.com/samcordero33-ai/AuraSync/releases/download/latest/AuraSync.apk)
 
 ---
 
@@ -21,11 +27,13 @@ Backend de **doblaje, traducción y clonación de voz con IA de alta fidelidad**
 7. [Traducción adaptativa](#traducción-adaptativa)
 8. [Conversión de voz](#conversión-de-voz)
 9. [Mezcla y masterización](#mezcla-y-masterización)
-10. [Configuración](#configuración)
-11. [Calidad de los modelos](#calidad-de-los-modelos)
-12. [Tests](#tests)
-13. [Docker](#docker)
-14. [Roadmap](#roadmap)
+10. [App Android](#app-android-fase-4)
+11. [CI/CD y Releases](#cicd-y-releases)
+12. [Configuración](#configuración)
+13. [Calidad de los modelos](#calidad-de-los-modelos)
+14. [Tests](#tests)
+15. [Docker](#docker)
+16. [Roadmap](#roadmap)
 
 ---
 
@@ -92,7 +100,9 @@ Decisiones de diseño clave:
 
 ```
 aurasync/
-├── .github/workflows/ci.yml         # Lint + tests + build Docker (main)
+├── .github/workflows/
+│   ├── backend-ci.yml               # lint · tests · E2E del worker · Docker (main)
+│   └── android-release.yml          # APK + GitHub Release (main · tags v* · manual)
 ├── backend/
 │   ├── app/
 │   │   ├── main.py                  # create_app(), lifespan, CORS, handlers
@@ -127,19 +137,143 @@ aurasync/
 │   │       ├── f0.py                    # ★ curva de tono (RMVPE/CREPE/PYIN/DSP)
 │   │       ├── audio_io.py              # ★ E/S de audio unificada
 │   │       └── timeline.py              # utilidades de marcas por palabra
-│   └── tests/                       # 158 tests (motores mock, sin torch)
+│   └── tests/                       # 232 tests (motores mock, sin torch)
 ├── models/voices/                   # perfiles: voices.json · *.pth · *.index · referencias
 ├── scripts/
 │   ├── smoke_test.py                # E2E: subida → separación → transcripción → traducción
 │   ├── dubbing_pipeline.py          # ★ E2E completo: + conversión de voz + mezcla
 │   ├── separate_local.py            # separación sin API
 │   └── make_test_tone.py
+├── android/                         # ★ app nativa (Fase 4)
+│   ├── app/src/main/java/com/aurasync/app/
+│   │   ├── core/                    # ApiResult + ApiError (errores en español)
+│   │   ├── data/remote/             # Retrofit · OkHttp · DTOs snake_case
+│   │   ├── data/repository/         # contrato + implementación con reintentos
+│   │   ├── data/local/              # DataStore: ajustes e historial
+│   │   ├── domain/pipeline/         # DubbingPipeline (subida → mezcla)
+│   │   ├── di/                      # AppContainer manual + MediaPicker
+│   │   └── ui/                      # theme · navigation · components · screens
+│   └── app/src/test/                # 29 tests JVM (MockWebServer, coroutines-test)
 ├── Dockerfile · docker-compose.yml · Makefile · pyproject.toml · .env.example
 ├── requirements.txt                 # runtime (torch + demucs + whisperx + faiss)
 ├── requirements-rvc.txt             # extra opcional: runtime neuronal de RVC
 ├── requirements-ci.txt              # ligero: API + pytest + ruff (sin torch)
 └── requirements-dev.txt
 ```
+
+---
+
+## App Android (Fase 4)
+
+Cliente nativo en **Kotlin + Jetpack Compose** que habla con la API asíncrona por
+`job_id`. Vive en `android/`, se compila con su propio workflow y no comparte
+código con el backend: solo el contrato HTTP.
+
+### Stack
+
+| Capa | Tecnología |
+|---|---|
+| UI | Jetpack Compose + Material 3 (tema oscuro propio) |
+| Estado | `ViewModel` + `StateFlow` + `collectAsStateWithLifecycle` |
+| Navegación | Navigation Compose, barra inferior en teléfono y rail a partir de 600 dp |
+| Red | Retrofit 2.11 + OkHttp 4.12 + Gson (`LOWER_CASE_WITH_UNDERSCORES`) |
+| Persistencia | DataStore Preferences (ajustes + historial en JSON) |
+| Reproducción | Media3 ExoPlayer |
+| Build | AGP 8.7 · Kotlin 2.0 · `compileSdk 34` · `minSdk 26` |
+
+Sin Hilt ni kapt: un `AppContainer` explícito resuelve el grafo completo y mantiene
+el build de CI rápido y reproducible.
+
+### Estructura
+
+```
+android/app/src/main/java/com/aurasync/app/
+├── MainActivity.kt · AuraSyncApplication.kt
+├── core/ApiResult.kt            # Success/Failure + traducción de errores a español
+├── data/
+│   ├── remote/                  # AuraSyncApi · ApiFactory · ProgressRequestBody · DTOs
+│   ├── repository/              # AuraSyncRepository + NetworkAuraSyncRepository
+│   └── local/                   # DataStoreSettingsStore · DataStoreProjectStore
+├── domain/
+│   ├── model/                   # PipelineStage · PipelineSnapshot · ProjectRecord
+│   └── pipeline/                # DubbingPipeline (Kotlin puro, testeable)
+├── di/                          # AppContainer · MediaPicker · fábricas de ViewModel
+└── ui/
+    ├── theme/                   # AuraColors · tipografía · formas
+    ├── navigation/              # destinos de primer nivel
+    ├── components/              # SectionCard · StageRow · StatusChip · EmptyState
+    └── screens/
+        ├── newdubbing/          # formulario + progreso por etapas
+        ├── projects/            # historial + detalle con reproductor y descarga
+        └── settings/            # URL base, timeout, reintentos, motor
+```
+
+### Pantallas
+
+1. **Doblaje** — elegir archivo (SAF), perfil de voz, idioma, motor y tono; lanzar
+   el pipeline y ver el avance etapa por etapa (Subida → Separación →
+   Transcripción → Traducción → Conversión → Mezcla) con el `job_id` en curso.
+2. **Proyectos** — historial local con estado real, fecha, voz y duración. El
+   detalle abre el reproductor del máster y la descarga vía `DownloadManager`.
+3. **Ajustes** — URL del backend, timeout por petición, reintentos y motor
+   preferido. *Guardar y probar* normaliza la URL y consulta `/health`.
+
+### Paleta
+
+| Rol | Hex |
+|---|---|
+| Fondo (`Ink`) | `#07090D` |
+| Superficie (`Carbon`) | `#0F131A` |
+| Elevada (`Graphite`) | `#161C26` |
+| Borde (`Outline`) | `#232B38` |
+| Texto (`White` / `Silver`) | `#F5F7FA` / `#C3CAD6` |
+| Acento azul | `#2F6BFF` |
+| Acento celeste | `#4CC9F0` |
+
+### Compilar y probar
+
+```bash
+cd android
+./gradlew :app:testDebugUnitTest    # 29 tests JVM
+./gradlew :app:lintDebug
+./gradlew :app:assembleDebug        # APK en app/build/outputs/apk/debug/
+```
+
+La URL por defecto es `http://10.0.2.2:8000/api/v1/` (el host visto desde el
+emulador). Para un dispositivo físico se cambia en **Ajustes** o al compilar:
+
+```bash
+./gradlew :app:assembleDebug -PaurasyncBaseUrl=http://192.168.1.20:8000/api/v1/
+```
+
+Cada push a `main` y cada tag `v*` publica el APK en
+[**Releases**](https://github.com/samcordero33-ai/AuraSync/releases): no hace falta
+compilar para probarla en un teléfono. Los detalles están en
+[CI/CD y Releases](#cicd-y-releases).
+
+### Flujo con `job_id`
+
+1. `POST /audio/upload` → `job_id`.
+2. `POST /audio/separate`, `/audio/transcribe`, `/text/translate` (síncronos).
+3. `POST /voice/convert` → **202**; se sondea `GET /jobs/{job_id}` cada 1,5 s
+   hasta `completed` o `failed`.
+4. `POST /audio/mix` → URL del máster, que se reproduce y se descarga.
+
+Si una etapa falla, el pipeline se corta y la UI muestra el mensaje del servidor
+(`503` motor no disponible, `409` conversión en curso, `415` formato…). El proyecto
+queda registrado como `FAILED` con ese error, nunca como completado.
+
+### Tests
+
+29 tests JVM, sin emulador:
+
+- `DubbingPipelineTest` — orden de llamadas, corte en la primera etapa fallida,
+  propagación de avisos del servidor.
+- `NetworkAuraSyncRepositoryTest` — MockWebServer: parseo `snake_case`, subida
+  multipart con progreso, sondeo hasta `completed`, mapeo de `503` y reintentos.
+- `NewDubbingViewModelTest` / `SettingsViewModelTest` — estado de la UI,
+  historial y validación de la URL.
+- `BaseUrlTest` — normalización de lo que el usuario escribe (`10.0.2.2:8000`).
 
 ---
 
@@ -150,6 +284,8 @@ aurasync/
   ```bash
   sudo apt-get install -y ffmpeg libsndfile1
   ```
+- **Para compilar la app Android:** JDK 17 y Android SDK 34. Si solo quieres
+  usarla, descarga el APK de [Releases](https://github.com/samcordero33-ai/AuraSync/releases/latest).
 - **Opcional:** GPU NVIDIA con CUDA. Referencia en CPU: Demucs ~2,4× tiempo real;
   WhisperX `large-v3` ~3-6× tiempo real (con `medium` baja a ~1×).
 - **Primera ejecución:** WhisperX descarga los pesos del modelo (`large-v3` ≈ 3 GB)
@@ -473,7 +609,7 @@ ejecuta en un pool local. Esta implementación es deliberadamente pequeña:
 **Cómo ejecutar el worker:** no hay proceso aparte. Se inicia con la API y **debe
 haber un solo proceso Uvicorn por `AURASYNC_DATA_DIR`** (el `Dockerfile` ya usa
 `--workers 1`). Varios workers exigirían un broker y *locks* distribuidos; ese es
-el siguiente paso (Fase 4), no una propiedad de este diseño.
+el siguiente paso (Fase 6), no una propiedad de este diseño.
 
 ```bash
 # terminal única: API + worker embebido
@@ -739,6 +875,103 @@ Un seno de 1 kHz a −20 dBFS mide −23,0 LUFS, que es el valor de referencia.
 
 ---
 
+## CI/CD y Releases
+
+Dos workflows independientes en `.github/workflows/`. **Ninguno descarga pesos de
+IA**: el backend se prueba con motores sintéticos y la app se compila contra el
+SDK público, así que una ejecución completa ronda los **5-10 minutos**.
+
+| Workflow | Se dispara con | Qué hace |
+|---|---|---|
+| [`backend-ci.yml`](.github/workflows/backend-ci.yml) | push/PR a `main` y `develop` que toquen `backend/`, `scripts/`, dependencias o el propio workflow; manual | `ruff` → `pytest` con cobertura → E2E real contra Uvicorn → imagen Docker (solo `main`) |
+| [`android-release.yml`](.github/workflows/android-release.yml) | push a `main`, tags `v*`, manual y PR que toque `android/` | `lintDebug` → `testDebugUnitTest` → APK → artefacto → **GitHub Release** |
+
+### Backend CI
+
+```
+lint ──┬──▶ tests ──▶ docker (solo main / manual)
+       └──▶ e2e
+```
+
+| Job | Contenido |
+|---|---|
+| **lint** | `ruff check .` y `ruff format --check .` |
+| **tests** | Los **232 tests** con `--cov` y JUnit XML: API de audio, transcripción/traducción, cola asíncrona (`202`, `queued`/`processing`/`completed`/`failed`, 409/503), conversión y mezcla |
+| **e2e** | Arranca `uvicorn --workers 1` con motores `mock`, genera un tono y ejecuta `scripts/dubbing_pipeline.py`: subida → separación → transcripción → traducción → `POST /voice/convert` (202) → polling de `GET /jobs/{job_id}` → mezcla. Verifica que los cuatro WAV existan y sube la salida como artefacto |
+| **docker** | `docker build` sin push, solo en `main` o manual: la imagen descarga torch (~800 MB) y no debe penalizar cada PR |
+
+La velocidad viene de `requirements-ci.txt`: sin torch, sin demucs y sin
+whisperx. El código los importa de forma diferida, así que la suite corre igual.
+El job `tests` incluye una **guarda** que falla si `torch` aparece en el runner,
+para que nadie convierta el CI en una descarga de 10 minutos sin darse cuenta.
+
+### Android: APK y GitHub Releases
+
+El workflow compila con **JDK 17 (temurin)**, instala `platforms;android-34` y
+`build-tools;34.0.0`, da permiso de ejecución a `./gradlew`, cachea Gradle y
+publica el APK con [`softprops/action-gh-release`](https://github.com/softprops/action-gh-release)
+(`permissions: contents: write`).
+
+| Evento | `versionName` | Etiqueta | Release |
+|---|---|---|---|
+| push a `main` | `0.0.0-main.<run>` | `latest` | *prerelease* que se **actualiza** en cada push |
+| tag `v1.2.0` | `1.2.0` | `v1.2.0` | release estable, marcada como *latest* |
+| manual con `version=1.3.0` | `1.3.0` | `v1.3.0` | release estable |
+| manual sin versión | `0.0.0-main.<run>` | `latest` | *prerelease* |
+| pull request | `0.0.0-main.<run>` | — | solo artefacto, sin release |
+
+El APK se publica siempre como **`AuraSync.apk`** (más una copia con la versión y
+un `SHA256SUMS.txt`). El enlace estable para descargar la última compilación es:
+
+```
+https://github.com/samcordero33-ai/AuraSync/releases/download/latest/AuraSync.apk
+```
+
+**Firma.** Sin keystore, el workflow publica el APK de **debug**: está firmado con
+la clave de desarrollo y se instala en cualquier teléfono (su `applicationId` es
+`com.aurasync.app.debug`). Para distribuir el build ofuscado y firmado de verdad,
+basta con definir cuatro secretos en *Settings → Secrets and variables → Actions*:
+
+| Secreto | Contenido |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | `base64 -w0 release.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | contraseña del keystore |
+| `ANDROID_KEY_ALIAS` | alias de la clave (p. ej. `aurasync`) |
+| `ANDROID_KEY_PASSWORD` | contraseña de la clave |
+
+```bash
+keytool -genkeypair -v -keystore release.jks -alias aurasync \
+        -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 release.jks   # pegar en ANDROID_KEYSTORE_BASE64
+```
+
+`release.jks` **nunca** se commitea: `android/.gitignore` excluye `*.keystore`, y el
+workflow lo decodifica en `$RUNNER_TEMP` y lo borra con el runner.
+
+### Publicar una versión
+
+```bash
+git tag -a v1.0.0 -m "AuraSync 1.0.0"
+git push origin v1.0.0
+```
+
+Eso dispara `android-release.yml`, que compila, firma (si hay secretos), adjunta
+`AuraSync.apk` a la release `v1.0.0` y deja el artefacto descargable también desde
+la pestaña *Actions*. Para una compilación suelta: *Actions → Android Release →
+Run workflow*.
+
+### Instalar el APK
+
+1. Descarga `AuraSync.apk` desde [Releases](https://github.com/samcordero33-ai/AuraSync/releases/latest).
+2. Acepta la instalación desde orígenes desconocidos cuando Android la pregunte.
+3. Abre **Ajustes** y escribe la URL del backend, p. ej. `http://192.168.1.20:8000/api/v1/`
+   (en el emulador, `http://10.0.2.2:8000/api/v1/`).
+4. **Guardar y probar** debe responder `status: ok`. La app usa HTTP en claro solo
+   para redes locales (`network_security_config.xml`); para un dominio público,
+   sirve el backend por HTTPS.
+
+---
+
 ## Configuración
 
 Todas las variables llevan el prefijo `AURASYNC_` (ver `.env.example`).
@@ -857,8 +1090,11 @@ pytest --cov=backend --cov-report=term-missing
   (202 inmediato, `queued`/`processing`/`completed`/`failed`, 409/503, reinicio y
   estados corruptos); preservación de duración y desfase por segmento; sonoridad
   LUFS, limitador y ducking; rechazo de *path traversal*; y estado de `/health`.
-- CI: `.github/workflows/ci.yml` ejecuta `ruff check`, `ruff format --check` y
-  `pytest` en cada push/PR a `main` y `develop`.
+- CI: `.github/workflows/backend-ci.yml` ejecuta `ruff check`, `ruff format --check`,
+  `pytest` con cobertura y un E2E real contra Uvicorn (subida → separación →
+  transcripción → traducción → `202` → polling → mezcla) en cada push/PR a `main`
+  y `develop`. La app Android aporta **29 tests JVM** que corre
+  `.github/workflows/android-release.yml`.
 
 ---
 
@@ -883,9 +1119,11 @@ monta un volumen en `~/.cache/huggingface` para no repetir la descarga.
 - [x] **Fase 1** — Estructura del repo, API de archivos, separación de pistas (Demucs), CI.
 - [x] **Fase 2** — Transcripción con marcas por palabra (WhisperX) y traducción adaptada al español latino.
 - [x] **Fase 3** — Conversión de voz Speech-to-Speech (RVC + F0) y mezcla/masterización final.
-- [ ] **Fase 4** — Cola asíncrona (Celery + Redis) con progreso por WebSocket y caché por `sha256`.
-- [ ] **Fase 5** — *Re-doblaje* con TTS: sintetizar el texto traducido y sustituir la voz por segmento.
-- [ ] **Fase 6** — Exportación SRT/VTT, frontend, autenticación, cuotas y almacenamiento S3.
+- [x] **Fase 4** — App Android nativa (Kotlin + Compose) con cliente de la API asíncrona.
+- [x] **Fase 5** — CI/CD: `backend-ci.yml` (lint + tests + E2E) y `android-release.yml` (APK en GitHub Releases).
+- [ ] **Fase 6** — Cola distribuida (Celery + Redis) con progreso por WebSocket y caché por `sha256`.
+- [ ] **Fase 7** — *Re-doblaje* con TTS: sintetizar el texto traducido y sustituir la voz por segmento.
+- [ ] **Fase 8** — Exportación SRT/VTT, autenticación, cuotas y almacenamiento S3.
 
 ---
 
