@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Solo el fondo de arranque y del icono; la paleta vive en Compose. -->
+    <color name="ink">#FF07090D</color>
+</resources>

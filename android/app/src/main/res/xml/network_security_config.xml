@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    El backend de AuraSync se ejecuta en desarrollo sobre HTTP plano (localhost o LAN).
+    Se permite tráfico en claro solo para que el emulador y los dispositivos de prueba
+    puedan alcanzarlo; en producción el backend va detrás de HTTPS y este archivo debe
+    endurecerse eliminando `cleartextTrafficPermitted`.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
