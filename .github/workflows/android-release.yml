@@ -10,6 +10,14 @@ name: Android Release
 # Sin keystore configurado se publica el APK de debug (firmado con la clave de
 # desarrollo, instalable). Con los secretos de firma se publica el release
 # ofuscado y firmado con la clave real.
+#
+# Runtimes: todas las actions están en su major que corre sobre **Node.js 24**
+# (checkout v7, setup-java v6, upload-artifact v7, action-gh-release v3,
+# setup-gradle v5). Node 20 está retirado del runner; si reaparece el aviso
+# "Node.js 20 is deprecated", hay una action nueva sin actualizar.
+#
+# `setup-gradle` se queda en v5 a propósito: v6 mueve la caché a un componente
+# con términos de uso propios (gradle-actions-caching) y aquí no aporta nada.
 
 on:
   push:
@@ -31,8 +39,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-release-${{ github.ref }}
-  cancel-in-progress: true
+  # Un grupo por rama/etiqueta. En `main` NO se cancela la ejecución en curso:
+  # dos push seguidos compiten por la misma release `latest` y cancelar a mitad
+  # de `action-gh-release` puede dejar assets a medias. Se encola el nuevo run y
+  # GitHub descarta el pendiente anterior, así que nunca hay dos a la vez.
+  #
+  # En `pull_request` sí se cancela: solo compila y sube artefactos, no toca
+  # releases, y así el PR no acumula minutos de runner.
+  group: android-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx3g"
@@ -55,10 +70,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -83,7 +98,7 @@ jobs:
           ls "${ANDROID_HOME}/platforms" "${ANDROID_HOME}/build-tools"
 
       - name: Setup Gradle (con caché)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Permiso de ejecución del wrapper
         run: chmod +x ./gradlew
@@ -156,7 +171,7 @@ jobs:
           ls -lh dist
 
       - name: Subir APK como artefacto
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AuraSync-${{ steps.version.outputs.version }}
           path: android/dist/*
@@ -165,7 +180,7 @@ jobs:
 
       - name: Subir informes (tests y lint)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-reports
           path: |
@@ -204,7 +219,7 @@ jobs:
         if: >-
           github.event_name != 'pull_request' &&
           (github.ref_type == 'tag' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.title }}

@@ -5,6 +5,11 @@ name: Backend CI
 #
 # Ningún paso descarga pesos de IA: los motores se fuerzan a `mock`/`dsp` y la
 # traducción a `passthrough`. La suite tarda ~90 s y no necesita GPU.
+#
+# Runtimes: todas las actions están en su major que corre sobre **Node.js 24**
+# (checkout v7, setup-python v7, upload-artifact v7, buildx v4, build-push v7).
+# Node 20 está retirado del runner; si vuelve el aviso "Node.js 20 is
+# deprecated", alguna action nueva quedó sin actualizar.
 
 on:
   push:
@@ -31,8 +36,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: backend-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Un grupo por rama: dos push seguidos a la misma rama no se pisan.
+  #
+  # En `pull_request` sí se cancela la ejecución anterior del mismo PR: el
+  # objetivo es feedback rápido y el commit viejo ya no interesa.
+  #
+  # En `push` (main/develop) NO se cancela: un run cancelado a mitad deja el
+  # estado del pipeline en gris y, en el peor caso, artefactos de cobertura
+  # incompletos. GitHub encola el nuevo y descarta el *pendiente* anterior, así
+  # que nunca hay dos runs simultáneos sobre la misma rama.
+  group: backend-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   PYTHON_VERSION: "3.11"
@@ -52,10 +66,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -79,10 +93,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -113,7 +127,7 @@ jobs:
 
       - name: Subir cobertura
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-${{ github.sha }}
           path: |
@@ -129,10 +143,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -192,7 +206,7 @@ jobs:
 
       - name: Subir resultado del E2E
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-output-${{ github.sha }}
           path: |
@@ -211,13 +225,13 @@ jobs:
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build (sin push)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: false

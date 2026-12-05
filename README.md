@@ -954,6 +954,40 @@ SDK público, así que una ejecución completa ronda los **5-10 minutos**.
 | [`backend-ci.yml`](.github/workflows/backend-ci.yml) | push/PR a `main` y `develop` que toquen `backend/`, `scripts/`, dependencias o el propio workflow; manual | `ruff` → `pytest` con cobertura → E2E real contra Uvicorn → imagen Docker (solo `main`) |
 | [`android-release.yml`](.github/workflows/android-release.yml) | push a `main`, tags `v*`, manual y PR que toque `android/` | `lintDebug` → `testDebugUnitTest` → APK → artefacto → **GitHub Release** |
 
+### Versiones de actions y runtime
+
+Todas las actions están en la major que corre sobre **Node.js 24** (Node 20 ya
+está retirado del runner y provoca el aviso *"Node.js 20 is deprecated"*):
+
+| Action | Versión | Runtime |
+|---|---|---|
+| `actions/checkout` | `v7` | `node24` |
+| `actions/setup-python` | `v7` | `node24` |
+| `actions/setup-java` | `v6` | `node24` |
+| `actions/upload-artifact` | `v7` | `node24` |
+| `gradle/actions/setup-gradle` | `v5` | `node24` |
+| `softprops/action-gh-release` | `v3` | `node24` |
+| `docker/setup-buildx-action` | `v4` | `node24` |
+| `docker/build-push-action` | `v7` | `node24` |
+
+`setup-gradle` se queda deliberadamente en `v5`: la `v6` mueve la caché a
+`gradle-actions-caching`, un componente con términos de uso propios que no
+aporta nada a este proyecto.
+
+**Concurrencia.** Un grupo por workflow y rama
+(`<workflow>-<ref>`). En `pull_request` se cancela el run anterior (feedback
+rápido); en `push` a `main`/tags **no** se cancela, porque un run cortado a mitad
+de `action-gh-release` puede dejar assets incompletos en la release `latest`.
+GitHub encola el nuevo run y descarta el pendiente anterior, así que nunca hay dos
+ejecuciones simultáneas sobre la misma rama.
+
+Ambos workflows se validan con [`actionlint`](https://github.com/rhysd/actionlint)
+(y `shellcheck` sobre los bloques `run`) antes de subir cambios:
+
+```bash
+actionlint -shellcheck=shellcheck .github/workflows/*.yml
+```
+
 ### Backend CI
 
 ```
