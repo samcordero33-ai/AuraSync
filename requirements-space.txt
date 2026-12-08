@@ -1,0 +1,23 @@
+# ---------------------------------------------------------------------------
+# AuraSync — dependencias del Space de Hugging Face (sin torch).
+#
+# Es `requirements-ci.txt` sin las herramientas de calidad: el contenedor solo
+# necesita servir la API y procesar audio. El código importa torch/demucs/
+# whisperx de forma diferida, así que su ausencia no rompe el arranque.
+# ---------------------------------------------------------------------------
+
+fastapi>=0.115,<0.116
+uvicorn[standard]>=0.30,<0.35
+pydantic>=2.7,<3.0
+pydantic-settings>=2.3,<3.0
+python-multipart>=0.0.9
+
+numpy>=1.24,<2.0
+scipy>=1.11,<2.0
+soundfile>=0.12,<0.14
+librosa>=0.10.2,<0.11
+pydub>=0.25,<0.26
+
+# `translation_providers` lo importa a nivel de módulo (clientes OpenAI/DeepL),
+# aunque el proveedor activo sea `passthrough`.
+httpx>=0.27,<0.29

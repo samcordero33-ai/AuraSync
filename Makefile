@@ -2,8 +2,9 @@
 .DEFAULT_GOAL := help
 PYTHON ?= python3
 PORT   ?= 8000
+SPACE  ?= Samael-00/AuraSync
 
-.PHONY: help install install-dev dev run url test test-real lint format clean docker-build docker-up docker-down smoke
+.PHONY: help install install-dev dev run url test test-real lint format clean docker-build docker-up docker-down smoke space
 
 help: ## Muestra esta ayuda
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -36,6 +37,9 @@ format: ## Formatea el código automáticamente
 
 smoke: ## Prueba end-to-end contra el servidor en marcha
 	$(PYTHON) scripts/smoke_test.py
+
+space: ## Prepara (y sube, si hay HF_TOKEN) el Space de Hugging Face
+	$(PYTHON) scripts/deploy_hf_space.py --repo $(SPACE)
 
 docker-build: ## Construye la imagen Docker
 	docker build -t aurasync-backend:latest .

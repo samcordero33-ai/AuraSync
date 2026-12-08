@@ -33,7 +33,8 @@ Backend de **doblaje, traducción y clonación de voz con IA de alta fidelidad**
 13. [Calidad de los modelos](#calidad-de-los-modelos)
 14. [Tests](#tests)
 15. [Docker](#docker)
-16. [Roadmap](#roadmap)
+16. [Despliegue en la nube](#despliegue-en-la-nube)
+17. [Roadmap](#roadmap)
 
 ---
 
@@ -368,10 +369,26 @@ make url          # imprime las URL válidas para este equipo y comprueba el pue
 | Genymotion | `http://10.0.3.2:8000/api/v1/` |
 | Móvil o tablet real (misma Wi-Fi) | `http://<IP-del-PC>:8000/api/v1/` |
 | Navegador del propio PC | `http://127.0.0.1:8000/api/v1/` |
+| Backend en la nube | `https://<host>/api/v1/` |
 
 Comprobación rápida, sin la app: abrir `http://<host>:8000/api/v1/ping` en el
 navegador del dispositivo. Si no devuelve `{"status":"ok"}` el problema es de red,
 no de la app.
+
+### Backend en la nube
+
+Con el backend desplegado, la app funciona desde cualquier red (sin depender de
+la Wi-Fi de casa). La imagen está en [`deploy/huggingface/`](deploy/huggingface/)
+y se publica con un comando:
+
+```bash
+export HF_TOKEN=hf_...      # solo en el entorno, nunca en un archivo
+python scripts/deploy_hf_space.py --repo <usuario>/AuraSync
+```
+
+Hugging Face exige **PRO** para Spaces con SDK docker/gradio desde 2026; sin
+suscripción, [`deploy/README.md`](deploy/README.md) tiene la alternativa con
+Render y el túnel temporal para pruebas.
 
 ---
 
@@ -1213,6 +1230,35 @@ La imagen usa `python:3.11-slim` + FFmpeg, instala **torch CPU** desde el índic
 oficial (evita ~2 GB de CUDA) y corre como usuario sin privilegios (`uid 10001`)
 con `HEALTHCHECK` sobre `/health`. Los modelos se descargan en el primer uso:
 monta un volumen en `~/.cache/huggingface` para no repetir la descarga.
+
+---
+
+## Despliegue en la nube
+
+Para usar la app fuera de la red local hace falta una URL HTTPS pública. El kit
+está en [`deploy/`](deploy/README.md):
+
+| Archivo | Para qué |
+|---|---|
+| [`deploy/huggingface/Dockerfile`](deploy/huggingface/Dockerfile) | Imagen ligera (1,1 GB, sin torch) que escucha en `7860` y arranca con motores `mock`/`dsp` |
+| [`deploy/huggingface/README.md`](deploy/huggingface/README.md) | Ficha del Space (`sdk: docker`, `app_port: 7860`) |
+| [`requirements-space.txt`](requirements-space.txt) | Dependencias mínimas para servir la API y procesar audio |
+| [`scripts/deploy_hf_space.py`](scripts/deploy_hf_space.py) | Crea el Space, sube 44 archivos (310 KB), espera el build y devuelve la URL |
+
+```bash
+export HF_TOKEN=hf_...                      # nunca se escribe en disco
+python scripts/deploy_hf_space.py --repo Samael-00/AuraSync --dry-run   # qué subiría
+python scripts/deploy_hf_space.py --repo Samael-00/AuraSync             # despliega
+```
+
+> **Hugging Face exige PRO** para Spaces con SDK `docker` o `gradio` sobre
+> `cpu-basic` (HTTP 402 desde 2026). Los Spaces estáticos son gratuitos pero no
+> ejecutan Python. Sin suscripción, [`deploy/README.md`](deploy/README.md)
+> describe el despliegue en Render (plan free) y el túnel de pruebas.
+
+Verificado en local con Docker: la imagen arranca como UID 1000, responde
+`/api/v1/ping` y completa el pipeline entero (subida → `job_id` → mezcla) en
+0,8 s sin descargar pesos.
 
 ---
 
