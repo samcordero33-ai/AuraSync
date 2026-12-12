@@ -41,12 +41,17 @@ de salida se genera de verdad, con la voz procesada por DSP.
 GET  /api/v1/ping
 GET  /api/v1/health
 GET  /api/v1/voice/profiles
-POST /api/v1/audio/jobs              (multipart: file)
-GET  /api/v1/audio/jobs/{job_id}
-POST /api/v1/voice/convert           → 202 {job_id}
+POST /api/v1/pipeline/dub            (multipart: file, voice_id) → 202
 GET  /api/v1/jobs/{job_id}           → queued|processing|completed|failed
-GET  /api/v1/audio/jobs/{job_id}/mix
+GET  /api/v1/audio/jobs/{job_id}/mix → máster final
+POST /api/v1/audio/jobs              (multipart: file)
+POST /api/v1/voice/convert           → 202 {job_id}
 ```
+
+`/pipeline/dub` es la ruta recomendada aquí: procesa el audio en bloques de
+30-45 s y libera cada uno antes del siguiente, así que el pico de memoria no
+depende de la duración (medido: 368 MB con 3 y con 5 bloques, frente a 2,2 GB
+del pipeline monolítico). El progreso nombra el bloque: `segmento 2/3 · mezclando`.
 
 ## Uso desde la app Android
 

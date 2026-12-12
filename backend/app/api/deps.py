@@ -13,6 +13,7 @@ from ..core.storage import JobStorage
 from ..services.audio_mixer_service import AudioMixerService
 from ..services.audio_processor import AudioProcessor
 from ..services.background_jobs import BackgroundJobRunner
+from ..services.segmented_dubbing import SegmentedDubbingService
 from ..services.transcription_service import TranscriptionService
 from ..services.translation_service import TranslationService
 from ..services.voice_conversion_service import VoiceConversionService
@@ -62,3 +63,8 @@ def get_background_jobs(request: Request) -> BackgroundJobRunner:
 def get_mixer(request: Request) -> AudioMixerService:
     """Servicio de mezcla y masterización final."""
     return request.app.state.mixer
+
+
+def get_dubbing_service(request: Request) -> SegmentedDubbingService:
+    """Orquestador del doblaje completo por segmentos."""
+    return request.app.state.dubbing

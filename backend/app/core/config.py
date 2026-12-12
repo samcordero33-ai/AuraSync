@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 #: Extensiones aceptadas por el endpoint de subida (audio y vídeo).
@@ -134,6 +134,27 @@ class Settings(BaseSettings):
     mix_deesser: bool = True
     mix_output_format: Literal["wav", "mp3"] = "wav"
 
+    # --- Doblaje por segmentos (memoria acotada) -------------------------
+    #: Duración objetivo de cada bloque. El pico de RAM del pipeline depende de
+    #: esto, no de la duración del archivo: 45 s estéreo en float32 son ~16 MB.
+    pipeline_segment_seconds: float = Field(40.0, ge=5.0, le=300.0)
+    #: Ningún bloque baja de aquí salvo el último, que puede ser más corto.
+    pipeline_segment_min_seconds: float = Field(20.0, ge=2.0, le=300.0)
+    #: Ningún bloque sube de aquí: es el techo real de memoria por etapa.
+    pipeline_segment_max_seconds: float = Field(45.0, ge=5.0, le=600.0)
+    #: Duración máxima aceptada por el endpoint de doblaje (30 min por defecto).
+    pipeline_max_media_seconds: float = Field(1800.0, ge=1.0)
+    #: Tope de bloques por trabajo; evita colas eternas con archivos enormes.
+    pipeline_max_segments: int = Field(120, ge=1, le=2000)
+    #: Umbral de silencio para elegir los puntos de corte.
+    pipeline_silence_db: float = Field(-32.0, ge=-80.0, le=-5.0)
+    pipeline_silence_min_ms: int = Field(350, ge=100, le=5000)
+    #: Conserva las carpetas de cada bloque (solo para depurar; ocupa disco).
+    pipeline_keep_segments: bool = False
+    #: Extractor de F0 en modo segmentado. ``auto`` usa el del servidor con RVC y
+    #: el autocorrelador DSP con los backends ``dsp``/``mock`` (mucho más barato).
+    pipeline_f0_method: Literal["auto", "rmvpe", "crepe", "pyin", "dsp"] = "auto"
+
     # --- Red ------------------------------------------------------------
     cors_origins: tuple[str, ...] = ("*",)
     log_level: str = "INFO"
@@ -156,6 +177,22 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return tuple(item.strip() for item in value.split(",") if item.strip())
         return value
+
+    @model_validator(mode="after")
+    def _check_segment_plan(self) -> Settings:
+        """Impide arrancar con un plan de segmentación incoherente."""
+        low = self.pipeline_segment_min_seconds
+        target = self.pipeline_segment_seconds
+        high = self.pipeline_segment_max_seconds
+        if not (0 < low <= target <= high):
+            raise ValueError(
+                "Plan de segmentación incoherente: se requiere "
+                "AURASYNC_PIPELINE_SEGMENT_MIN_SECONDS <= "
+                "AURASYNC_PIPELINE_SEGMENT_SECONDS <= "
+                "AURASYNC_PIPELINE_SEGMENT_MAX_SECONDS "
+                f"(recibido {low} / {target} / {high})."
+            )
+        return self
 
     # --- Derivados ------------------------------------------------------
     @property

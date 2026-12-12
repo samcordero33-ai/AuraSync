@@ -719,10 +719,18 @@ class VoiceConversionService:
         return RvcVoiceEngine.import_runtime()
 
     def _resolve_device(self, requested: str | None) -> str:
-        """Traduce ``auto`` al mejor acelerador disponible para torch."""
+        """Traduce ``auto`` al mejor acelerador disponible para torch.
+
+        Con los backends ``dsp`` y ``mock`` no se importa torch a propósito:
+        solo comprobar si hay CUDA cuesta ~450 MB de RSS (los pesos y librerías
+        compartidas se cargan al importar), y en un host de 512 MB eso es la
+        diferencia entre arrancar y morir con 502 antes de procesar nada.
+        """
         device = requested or self._settings.rvc_device
         if device and device != "auto":
             return device
+        if self._resolve_engine(None) in {"dsp", "mock"}:
+            return "cpu"
         try:
             import torch
 

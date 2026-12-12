@@ -23,18 +23,19 @@ Backend de **doblaje, traducción y clonación de voz con IA de alta fidelidad**
 3. [Requisitos](#requisitos)
 4. [Puesta en marcha](#puesta-en-marcha)
 5. [Pipeline completo](#pipeline-completo)
-6. [API](#api)
-7. [Traducción adaptativa](#traducción-adaptativa)
-8. [Conversión de voz](#conversión-de-voz)
-9. [Mezcla y masterización](#mezcla-y-masterización)
-10. [App Android](#app-android-fase-4)
-11. [CI/CD y Releases](#cicd-y-releases)
-12. [Configuración](#configuración)
-13. [Calidad de los modelos](#calidad-de-los-modelos)
-14. [Tests](#tests)
-15. [Docker](#docker)
-16. [Despliegue en la nube](#despliegue-en-la-nube)
-17. [Roadmap](#roadmap)
+6. [Doblaje por segmentos](#doblaje-por-segmentos)
+7. [API](#api)
+8. [Traducción adaptativa](#traducción-adaptativa)
+9. [Conversión de voz](#conversión-de-voz)
+10. [Mezcla y masterización](#mezcla-y-masterización)
+11. [App Android](#app-android-fase-4)
+12. [CI/CD y Releases](#cicd-y-releases)
+13. [Configuración](#configuración)
+14. [Calidad de los modelos](#calidad-de-los-modelos)
+15. [Tests](#tests)
+16. [Docker](#docker)
+17. [Despliegue en la nube](#despliegue-en-la-nube)
+18. [Roadmap](#roadmap)
 
 ---
 
@@ -138,7 +139,7 @@ aurasync/
 │   │       ├── f0.py                    # ★ curva de tono (RMVPE/CREPE/PYIN/DSP)
 │   │       ├── audio_io.py              # ★ E/S de audio unificada
 │   │       └── timeline.py              # utilidades de marcas por palabra
-│   └── tests/                       # 234 tests (motores mock, sin torch)
+│   └── tests/                       # 263 tests (motores mock, sin torch)
 ├── models/voices/                   # perfiles: voices.json · *.pth · *.index · referencias
 ├── scripts/
 │   ├── smoke_test.py                # E2E: subida → separación → transcripción → traducción
@@ -440,6 +441,102 @@ python scripts/dubbing_pipeline.py --file entrevista.mp4 --voice narrador   # fa
 ```
 
 ---
+
+## Doblaje por segmentos
+
+Un solo `POST` que hace **todo** el doblaje, procesando el audio en bloques de
+30–45 s para que el consumo de memoria no dependa de la duración del archivo.
+Es la ruta recomendada en hosts pequeños (512 MB – 1 GB) y la que evita los
+`502` por OOM con entrevistas largas.
+
+```bash
+curl -X POST localhost:8000/api/v1/pipeline/dub \
+     -F "file=@entrevista.mp4" \
+     -F "voice_id=narrador" \
+     -F "target_language=es-419"
+```
+
+```json
+{
+  "job_id": "8af2c082c84443be8f2d9e470644bfdf",
+  "status": "queued",
+  "progress": 0,
+  "stage": "queued",
+  "status_url": "/api/v1/jobs/8af2c082c84443be8f2d9e470644bfdf",
+  "segments_total": 3,
+  "duration_seconds": 100.0,
+  "segment_seconds": 40.0
+}
+```
+
+El avance se consulta como cualquier otro trabajo y **nombra el bloque**:
+
+```bash
+curl -s localhost:8000/api/v1/jobs/$JOB | jq '{status, progress, stage}'
+# {"status":"processing","progress":35,"stage":"segmento 2/3 · mezclando"}
+```
+
+Al terminar, la descarga es la de siempre —no hay endpoints nuevos que aprender:
+
+```bash
+curl -o doblaje.wav localhost:8000/api/v1/audio/jobs/$JOB/mix
+```
+
+### Qué hace con el archivo
+
+1. **Mide** con `ffprobe` (duración, frecuencia, canales) sin leer muestras.
+2. **Detecta silencios** con `silencedetect` a 8 kHz (5× más rápido que a 44,1 kHz).
+3. **Planifica** cortes de 30–45 s: en cada bloque busca un silencio cuyo punto
+   medio caiga en la ventana y corta ahí; si no hay, corta al llegar al objetivo.
+   Nunca parte una frase si el audio respira.
+4. **Procesa un bloque cada vez** —corte → separación → transcripción →
+   traducción → conversión → mezcla—, borra su carpeta y hace `gc.collect()`
+   antes del siguiente.
+5. **Une** los másters con el demuxer *concat* (`pcm_s24le`, 44,1 kHz estéreo,
+   muestra exacta) y deja el resultado en `mixes/final_mix.wav`.
+6. **Limpia** los temporales al terminar **y también si falla**; con
+   `keep_segments=true` se conservan para depurar.
+
+### Memoria medida
+
+Audio de prueba, motores `mock`/`passthrough`, un vCPU (antes y después):
+
+| Archivo | Enfoque | Tiempo | Pico de RSS |
+|---|---|---|---|
+| 100 s (3 bloques) | segmentado | **6,4 s** | **368 MB** |
+| 200 s (5 bloques) | segmentado | 12,3 s | **368 MB** |
+| 100 s (3 bloques) | segmentado, motor DSP | 6,5 s | 369 MB |
+| 100 s (3 bloques) | segmentado, F0 neuronal | 230 s | 2 200 MB |
+
+Dos correcciones salieron de medir esto:
+
+- **El pico ya no crece con la duración** (368 MB con 3 y con 5 bloques): es la
+  propiedad que buscábamos.
+- **Tres servicios importaban torch solo para preguntar si había CUDA**
+  (`AudioProcessor`, `TranscriptionService`, `VoiceConversionService`). Eso son
+  ~450 MB de RSS antes de procesar nada. Ahora, con motores `mock`/`dsp`, se
+  responde `cpu` sin importarlo.
+- El extractor de F0 neuronal (CREPE) gastaba **93 s y 2,19 GB por bloque**;
+  con el backend DSP no aporta calidad, así que en modo segmentado se usa el
+  autocorrelador (`AURASYNC_PIPELINE_F0_METHOD=dsp`).
+
+### Configuración
+
+| Variable | Por defecto | Efecto |
+|---|---|---|
+| `AURASYNC_PIPELINE_SEGMENT_SECONDS` | `40` | Duración objetivo del bloque |
+| `AURASYNC_PIPELINE_SEGMENT_MIN_SECONDS` | `20` | Mínimo (salvo el último bloque) |
+| `AURASYNC_PIPELINE_SEGMENT_MAX_SECONDS` | `45` | **Techo real de memoria por etapa** |
+| `AURASYNC_PIPELINE_MAX_MEDIA_SECONDS` | `1800` | Duración máxima aceptada (30 min) |
+| `AURASYNC_PIPELINE_MAX_SEGMENTS` | `120` | Tope de bloques por trabajo |
+| `AURASYNC_PIPELINE_SILENCE_DB` | `-32` | Umbral de silencio para cortar |
+| `AURASYNC_PIPELINE_SILENCE_MIN_MS` | `350` | Silencio mínimo para considerarlo pausa |
+| `AURASYNC_PIPELINE_KEEP_SEGMENTS` | `false` | Conserva los bloques (depuración) |
+| `AURASYNC_PIPELINE_F0_METHOD` | `auto` | `auto` = DSP con motores `dsp`/`mock`, el del servidor con RVC |
+
+Los endpoints por etapas (`/audio/separate`, `/text/translate`,
+`/voice/convert`, `/audio/mix`) **siguen intactos**: la app Android actual no
+necesita cambios y el control fino sigue disponible para quien lo quiera.
 
 ## API
 
@@ -746,6 +843,33 @@ curl -X POST localhost:8000/api/v1/audio/mix \
 }
 ```
 
+### `POST /api/v1/pipeline/dub` ★ Doblaje por segmentos
+
+Sube el archivo, planifica los cortes y encola el trabajo completo. Devuelve
+**202** con el plan ya calculado (`segments_total`), así que la UI puede mostrar
+el número de bloques desde el principio.
+
+```bash
+curl -X POST localhost:8000/api/v1/pipeline/dub \
+     -F "file=@entrevista.mp4" \
+     -F "voice_id=narrador" \
+     -F "target_language=es-419" \
+     -F "keep_segments=false"
+```
+
+| Campo | Tipo | Por defecto | Descripción |
+|---|---|---|---|
+| `file` | multipart | — | Audio o vídeo (mismas extensiones que `/audio/upload`) |
+| `voice_id` | form | `neutro` | Perfil del catálogo; se valida **antes** de subir nada |
+| `target_language` | form | `es-419` | Idioma destino de la traducción |
+| `keep_segments` | form | `false` | Conserva los bloques intermedios (depuración) |
+
+Respuestas: **415** extensión no soportada · **404** perfil inexistente ·
+**413** archivo demasiado grande, largo o con demasiados bloques · **503** cola
+llena. El resultado aparece en `GET /api/v1/jobs/{job_id}` con
+`segments_total`, `segments_processed`, `peak_memory_mb` y el detalle por bloque
+(`lufs`, `peak_dbfs`, `duration_ms`, `words`).
+
 ### Endpoints auxiliares
 
 | Método | Ruta | Descripción |
@@ -759,6 +883,7 @@ curl -X POST localhost:8000/api/v1/audio/mix \
 | `GET` | `/api/v1/voice/jobs/{job_id}/conversion` | Parámetros, F0 y sincronía de la conversión |
 | `GET` | `/api/v1/audio/jobs/{job_id}/mix` | Descarga el máster final (WAV/MP3) |
 | `GET` | `/api/v1/audio/jobs/{job_id}/mix/metadata` | Métricas de la mezcla (LUFS, pico, ducking) |
+| `POST` | `/api/v1/pipeline/dub` | Doblaje completo por segmentos (202 + `segments_total`) |
 | `DELETE` | `/api/v1/audio/jobs/{job_id}` | Borra el trabajo y sus archivos |
 
 ### Errores
@@ -1015,7 +1140,7 @@ lint ──┬──▶ tests ──▶ docker (solo main / manual)
 | Job | Contenido |
 |---|---|
 | **lint** | `ruff check .` y `ruff format --check .` |
-| **tests** | Los **234 tests** con `--cov` y JUnit XML: API de audio, transcripción/traducción, cola asíncrona (`202`, `queued`/`processing`/`completed`/`failed`, 409/503), conversión y mezcla |
+| **tests** | Los **263 tests** con `--cov` y JUnit XML: API de audio, transcripción/traducción, cola asíncrona (`202`, `queued`/`processing`/`completed`/`failed`, 409/503), conversión y mezcla |
 | **e2e** | Arranca `uvicorn --workers 1` con motores `mock`, genera un tono y ejecuta `scripts/dubbing_pipeline.py`: subida → separación → transcripción → traducción → `POST /voice/convert` (202) → polling de `GET /jobs/{job_id}` → mezcla. Verifica que los cuatro WAV existan y sube la salida como artefacto |
 | **docker** | `docker build` sin push, solo en `main` o manual: la imagen descarga torch (~800 MB) y no debe penalizar cada PR |
 
@@ -1198,7 +1323,7 @@ pip install -r requirements-ci.txt
 pytest --cov=backend --cov-report=term-missing
 ```
 
-- **234 tests** (~80 s, 88 % de cobertura) sin torch, sin WhisperX y sin pesos de
+- **263 tests** (~90 s, 88 % de cobertura) sin torch, sin WhisperX y sin pesos de
   RVC: motores `mock`/`dsp`, audio sintético generado en el propio test y
   proveedor de traducción `passthrough`.
 - Cubren: API de audio, transcripción, traducción, conversión de voz y mezcla por

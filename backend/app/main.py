@@ -34,6 +34,7 @@ from .core.storage import JobStorage
 from .services.audio_mixer_service import AudioMixerService
 from .services.audio_processor import AudioProcessor
 from .services.background_jobs import BackgroundJobRunner
+from .services.segmented_dubbing import SegmentedDubbingService
 from .services.transcription_service import TranscriptionService
 from .services.translation_service import TranslationService
 from .services.voice_conversion_service import VoiceConversionService
@@ -72,6 +73,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.voices = voices
         app.state.voice_conversion = voice_conversion
         app.state.mixer = mixer
+        app.state.dubbing = SegmentedDubbingService(
+            app_settings, processor, transcription, translation, voices, voice_conversion, mixer
+        )
         app.state.started_at = time.perf_counter()
 
         jobs = BackgroundJobRunner(

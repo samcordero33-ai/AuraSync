@@ -447,11 +447,16 @@ class AudioProcessor:
         except (ImportError, ValueError):  # pragma: no cover
             return False
 
-    @staticmethod
-    def _resolve_device(requested: str) -> str:
-        """Traduce ``auto`` al mejor acelerador disponible."""
+    def _resolve_device(self, requested: str | None) -> str:
+        """Traduce ``auto`` al mejor acelerador disponible.
+
+        En modo ``mock`` no se importa torch: cargarlo solo para preguntar si hay
+        CUDA cuesta ~450 MB de RSS, y este backend no lo usa para nada.
+        """
         if requested and requested != "auto":
             return requested
+        if self._settings.engine == "mock":
+            return "cpu"
         try:
             import torch
 

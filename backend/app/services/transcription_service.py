@@ -418,13 +418,19 @@ class TranscriptionService:
             return False
 
     def _resolve_device(self, requested: str | None) -> str:
-        """WhisperX/CTranslate2 solo soporta ``cpu`` y ``cuda``."""
+        """WhisperX/CTranslate2 solo soporta ``cpu`` y ``cuda``.
+
+        Con el motor ``mock`` se responde ``cpu`` sin importar torch: cargarlo
+        para preguntar por CUDA cuesta ~450 MB y no se usa para nada.
+        """
         device = requested or self._settings.whisper_device
         if device and device != "auto":
             if device == "mps":  # no soportado por CTranslate2
                 logger.warning("'mps' no está soportado por WhisperX; se usa CPU")
                 return "cpu"
             return device
+        if self._settings.transcription_engine == "mock":
+            return "cpu"
         try:
             import torch
 
