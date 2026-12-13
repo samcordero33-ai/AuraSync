@@ -97,6 +97,95 @@ def test_ducking_lowers_the_instrumental_under_voice() -> None:
     assert with_ducking.rms_dbfs() < without.rms_dbfs() - 0.5
 
 
+# ----------------------------------------------------------------------
+# El fondo no se silencia: ducking suave y recuperación en las pausas
+# ----------------------------------------------------------------------
+def _voiced(seconds: float, *, gap: tuple[float, float] | None = None) -> AudioClip:
+    """Señal pseudo-vocal estéreo, con un hueco opcional (pausa entre frases)."""
+    time = np.arange(int(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+    envelope = (0.5 + 0.5 * np.sin(2 * np.pi * 4.0 * time)) ** 1.5
+    if gap is not None:
+        start, end = gap
+        envelope[int(start * SAMPLE_RATE) : int(end * SAMPLE_RATE)] = 0.0
+    signal = sum(
+        (0.12 / harmonic) * np.sin(2 * np.pi * 150 * harmonic * time) for harmonic in range(1, 20)
+    )
+    mono = (signal * envelope).astype(np.float32)
+    return AudioClip(samples=np.repeat(mono[:, np.newaxis], 2, axis=1), sample_rate=SAMPLE_RATE)
+
+
+def _window_db(clip: AudioClip, start: float, end: float) -> float:
+    return clip.slice_ms(int(start * 1000), int(end * 1000)).rms_dbfs()
+
+
+def test_ducking_keeps_the_background_audible_under_the_voice() -> None:
+    """El fondo baja 3–5 dB con la voz, pero nunca se queda mudo."""
+    service = AudioMixerService()
+    background = _noise(4.0, amplitude=0.12)
+
+    ducked, applied = service._apply_ducking(background, _voiced(4.0), MixParams(), [])
+
+    assert 2.5 <= applied <= 6.0, applied
+    assert _window_db(ducked, 0.5, 2.5) > -40.0, "el fondo debe seguir audible con la voz"
+    assert _window_db(ducked, 0.5, 2.5) > _window_db(background, 0.5, 2.5) - 6.5
+
+
+def test_ducking_releases_the_background_in_the_pauses() -> None:
+    """En la pausa el fondo vuelve a su nivel: sin huecos ni bombeo."""
+    service = AudioMixerService()
+    background = _noise(4.0, amplitude=0.12)
+
+    ducked, _ = service._apply_ducking(background, _voiced(4.0, gap=(2.0, 2.8)), MixParams(), [])
+
+    pause = _window_db(ducked, 2.4, 2.78) - _window_db(background, 2.4, 2.78)
+    assert abs(pause) < 0.7, f"el fondo debería recuperarse en la pausa (Δ {pause:.1f} dB)"
+
+
+def test_ducking_respects_the_maximum_reduction() -> None:
+    """Aunque se pida mucha atenuación, el tope deja el fondo audible."""
+    service = AudioMixerService()
+    background = _noise(3.0, amplitude=0.12)
+    params = MixParams(ducking_db=12.0, ducking_max_db=4.0)
+
+    ducked, applied = service._apply_ducking(background, _voiced(3.0), params, [])
+
+    assert applied <= 4.05, applied
+    assert _window_db(ducked, 0.4, 2.6) > -40.0
+
+
+def test_mix_keeps_the_music_band_during_dialogue(tracks, tmp_path: Path) -> None:
+    """En el máster, la música no desaparece mientras habla la voz doblada.
+
+    El fondo es un tono de 220 Hz y la voz uno de 1 kHz: al medir solo la banda
+    del fondo se ve si el máster lo conservó o lo enterró bajo el diálogo.
+    """
+    from scipy.signal import butter, sosfiltfilt
+
+    background = _sine(4.0, amplitude=0.2, frequency=220.0).to_channels(2)
+    voice = _sine(4.0, amplitude=0.25, frequency=1000.0).to_channels(2)
+    voice_samples = voice.samples.copy()
+    voice_samples[int(2.0 * SAMPLE_RATE) :] = 0.0
+    voice = AudioClip(samples=voice_samples, sample_rate=SAMPLE_RATE)
+
+    vocal_path = save_audio(tmp_path / "vocal.wav", voice)
+    bed_path = save_audio(tmp_path / "bed.wav", background)
+    result = AudioMixerService().mix(vocal_path, bed_path, tmp_path / "mix.wav")
+    mixed = load_audio(result.output_path)
+
+    sos = butter(4, [200.0, 240.0], btype="bandpass", fs=SAMPLE_RATE, output="sos")
+
+    def band_db(clip: AudioClip, start: float, end: float) -> float:
+        window = clip.slice_ms(int(start * 1000), int(end * 1000)).mono.astype(np.float64)
+        filtered = sosfiltfilt(sos, window)
+        return float(20 * np.log10(np.sqrt(np.mean(filtered**2)) + 1e-12))
+
+    under_voice = band_db(mixed, 0.5, 1.8)
+    after_voice = band_db(mixed, 2.4, 3.6)
+
+    assert under_voice > -50.0, "la música desapareció del máster durante el diálogo"
+    assert under_voice > after_voice - 6.5, "el fondo cayó más que el tope de ducking"
+
+
 def test_deesser_reduces_sibilance_energy() -> None:
     service = AudioMixerService()
     hiss = _sine(1.0, amplitude=0.4, frequency=7000.0)

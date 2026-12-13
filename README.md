@@ -139,7 +139,7 @@ aurasync/
 │   │       ├── f0.py                    # ★ curva de tono (RMVPE/CREPE/PYIN/DSP)
 │   │       ├── audio_io.py              # ★ E/S de audio unificada
 │   │       └── timeline.py              # utilidades de marcas por palabra
-│   └── tests/                       # 263 tests (motores mock, sin torch)
+│   └── tests/                       # 270 tests (motores mock, sin torch)
 ├── models/voices/                   # perfiles: voices.json · *.pth · *.index · referencias
 ├── scripts/
 │   ├── smoke_test.py                # E2E: subida → separación → transcripción → traducción
@@ -356,7 +356,10 @@ Abre **http://127.0.0.1:8000/docs** (Swagger UI).
 > AURASYNC_ENGINE=mock AURASYNC_TRANSCRIPTION_ENGINE=mock \
 > AURASYNC_TRANSLATION_PROVIDER=passthrough uvicorn backend.app.main:app --reload --host 0.0.0.0
 > ```
-> Devuelve pistas y transcripciones sintéticas para probar el flujo completo al instante.
+> Devuelve transcripciones sintéticas para probar el flujo completo al instante. La
+> pista instrumental no es silencio: se calcula una extracción de karaoke (cancelación
+> de centro en estéreo, recorte de la banda de voz en mono), así que el máster sigue
+> teniendo música y efectos.
 
 ### ¿Qué URL pongo en la app?
 
@@ -821,7 +824,7 @@ Mezcla la voz (convertida si existe) con el instrumental y masteriza.
 ```bash
 curl -X POST localhost:8000/api/v1/audio/mix \
      -H "Content-Type: application/json" \
-     -d '{"job_id":"6f1c2a9b…","target_lufs":-16,"ducking_db":3,"output_format":"wav"}'
+     -d '{"job_id":"6f1c2a9b…","target_lufs":-16,"ducking_db":4,"output_format":"wav"}'
 ```
 
 ```json
@@ -835,7 +838,7 @@ curl -X POST localhost:8000/api/v1/audio/mix \
   "peak_dbfs": -1.0,
   "loudness_gain_db": 2.4,
   "limiter_reduction_db": 1.8,
-  "ducking_applied_db": 2.7,
+  "ducking_applied_db": 4.1,
   "vocal":        { "peak_dbfs": -3.1, "rms_dbfs": -18.0, "lufs": -17.6 },
   "instrumental": { "peak_dbfs": -6.2, "rms_dbfs": -21.4, "lufs": -20.1 }
 }
@@ -1066,7 +1069,7 @@ Cadena aplicada por `POST /audio/mix`:
 |---|---|---|
 | 1. Voz | Paso alto 80 Hz, de-esser 4-9 kHz, presencia +1,5 dB @3 kHz, aire +1 dB @10 kHz | Quita retumbe y sala; las sibilantes del español latino son duras |
 | 2. Fondo | Paso alto 30 Hz, nivelación a −20 dBFS RMS | Elimina rumble sin adelgazar la música |
-| 3. Ducking | −3 dB en el fondo cuando hay voz (ataque 40 ms, liberación 300 ms) | Sin esto el diálogo pelea con la música |
+| 3. Ducking | `sidechaincompress` de FFmpeg: −4 dB de media en el fondo (ataque 25 ms, liberación 320 ms, tope 6 dB) | El diálogo se entiende y la música vuelve sola en las pausas |
 | 4. Suma | Voz a −18 dBFS RMS + fondo, con ganancias de equilibrio | Niveles predecibles sea cual sea el origen |
 | 5. Sonoridad | Normalización a `target_lufs` (ITU-R BS.1770-4, con puertas) | El pico no mide lo que se percibe |
 | 6. Limitador | Techo `ceiling_dbfs`, *lookahead* 5 ms, liberación 80 ms | Que ningún transitorio sature al codificar AAC/MP3 |
@@ -1138,7 +1141,7 @@ lint ──┬──▶ tests ──▶ docker (solo main / manual)
 | Job | Contenido |
 |---|---|
 | **lint** | `ruff check .` y `ruff format --check .` |
-| **tests** | Los **263 tests** con `--cov` y JUnit XML: API de audio, transcripción/traducción, cola asíncrona (`202`, `queued`/`processing`/`completed`/`failed`, 409/503), conversión y mezcla |
+| **tests** | Los **270 tests** con `--cov` y JUnit XML: API de audio, transcripción/traducción, cola asíncrona (`202`, `queued`/`processing`/`completed`/`failed`, 409/503), conversión y mezcla |
 | **e2e** | Arranca `uvicorn --workers 1` con motores `mock`, genera un tono y ejecuta `scripts/dubbing_pipeline.py`: subida → separación → transcripción → traducción → `POST /voice/convert` (202) → polling de `GET /jobs/{job_id}` → mezcla. Verifica que los cuatro WAV existan y sube la salida como artefacto |
 | **docker** | `docker build` sin push, solo en `main` o manual: la imagen descarga torch (~800 MB) y no debe penalizar cada PR |
 
@@ -1260,7 +1263,10 @@ Todas las variables llevan el prefijo `AURASYNC_` (ver `.env.example`).
 | `AURASYNC_MIX_TARGET_LUFS` | `-16` | Sonoridad objetivo (−14 para vídeo, −16 para podcast) |
 | `AURASYNC_MIX_CEILING_DBFS` | `-1` | Techo de pico |
 | `AURASYNC_MIX_VOCAL_GAIN_DB` / `_INSTRUMENTAL_GAIN_DB` | `0` / `-3` | Equilibrio voz/fondo |
-| `AURASYNC_MIX_DUCKING_DB` | `3` | Reducción del fondo cuando hay voz |
+| `AURASYNC_MIX_DUCKING_DB` | `4` | Reducción del fondo cuando hay voz (3–5 dB: se aparta, no se silencia) |
+| `AURASYNC_MIX_DUCKING_ATTACK_MS` / `_RELEASE_MS` | `25` / `320` | Ataque rápido y liberación suave del ducking |
+| `AURASYNC_MIX_DUCKING_MAX_DB` | `6` | Tope duro: el fondo nunca baja más de esto |
+| `AURASYNC_MIX_DUCKING_ENGINE` | `ffmpeg` | `ffmpeg` (`sidechaincompress`) \| `envelope` (NumPy) |
 | `AURASYNC_MIX_VOCAL_HIGHPASS_HZ` / `_INSTRUMENTAL_HIGHPASS_HZ` | `80` / `30` | Paso alto por pista |
 | `AURASYNC_MIX_PRESENCE_DB` / `_AIR_DB` | `1.5` / `1.0` | Realces de presencia y aire |
 | `AURASYNC_MIX_DEESSER` | `true` | Control de sibilantes |
@@ -1321,7 +1327,7 @@ pip install -r requirements-ci.txt
 pytest --cov=backend --cov-report=term-missing
 ```
 
-- **263 tests** (~90 s, 88 % de cobertura) sin torch, sin WhisperX y sin pesos de
+- **270 tests** (~90 s, 88 % de cobertura) sin torch, sin WhisperX y sin pesos de
   RVC: motores `mock`/`dsp`, audio sintético generado en el propio test y
   proveedor de traducción `passthrough`.
 - Cubren: API de audio, transcripción, traducción, conversión de voz y mezcla por

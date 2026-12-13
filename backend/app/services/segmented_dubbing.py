@@ -38,7 +38,7 @@ from pathlib import Path
 from ..core.config import Settings
 from ..core.exceptions import AudioProcessingError, PayloadTooLargeError
 from ..schemas.pipeline import DubbingResult, SegmentReport
-from .audio_mixer_service import AudioMixerService, MixParams
+from .audio_mixer_service import BED_SILENCE_DBFS, AudioMixerService, MixParams
 from .audio_processor import AudioProcessor
 from .background_jobs import ProgressCallback
 from .segmentation import (
@@ -341,13 +341,18 @@ class SegmentedDubbingService:
                 conversion.output_path,
                 instrumental.path,
                 segment_dir / "mixes" / "final_mix.wav",
-                params=self._mix_params(),
+                params=self._mix_params(position=position, total=total),
                 job_id=f"{job_id}-{position:04d}",
             )
 
             master = masters_root / f"seg_{position:04d}.wav"
             shutil.copy2(mix.output_path, master)
             warnings.extend(f"{label}: {warning}" for warning in mix.warnings)
+            if mix.instrumental.rms_dbfs < BED_SILENCE_DBFS:
+                warnings.append(
+                    f"{label}: el fondo llegó en silencio ({mix.instrumental.rms_dbfs:.0f} dBFS); "
+                    "el doblaje sonará sin música ni efectos."
+                )
 
             elapsed = time.perf_counter() - started
             logger.info(
@@ -421,8 +426,15 @@ class SegmentedDubbingService:
             f0_method=method,
         )
 
-    def _mix_params(self) -> MixParams:
-        """Parámetros de mezcla tomados de la configuración del servidor."""
+    def _mix_params(self, *, position: int = 1, total: int = 1) -> MixParams:
+        """Parámetros de mezcla del bloque, tomados de la configuración del servidor.
+
+        Los fundidos anti-clic se aplican **solo en los extremos del archivo**. Si
+        cada bloque se fundiera a cero por su cuenta, la unión tendría un hueco de
+        silencio cada 40 s: justo el fondo desapareciendo entre frases. El primer
+        bloque entra con 10 ms y el último sale con 40 ms; los de en medio, sin
+        fundido, para que la música siga continua en la costura.
+        """
         settings = self._settings
         return MixParams(
             sample_rate=settings.mix_sample_rate,
@@ -430,6 +442,10 @@ class SegmentedDubbingService:
             vocal_gain_db=settings.mix_vocal_gain_db,
             instrumental_gain_db=settings.mix_instrumental_gain_db,
             ducking_db=settings.mix_ducking_db,
+            ducking_attack_ms=settings.mix_ducking_attack_ms,
+            ducking_release_ms=settings.mix_ducking_release_ms,
+            ducking_max_db=settings.mix_ducking_max_db,
+            ducking_engine=settings.mix_ducking_engine,
             target_lufs=settings.mix_target_lufs,
             ceiling_dbfs=settings.mix_ceiling_dbfs,
             vocal_highpass_hz=settings.mix_vocal_highpass_hz,
@@ -437,6 +453,8 @@ class SegmentedDubbingService:
             air_db=settings.mix_air_db,
             deesser=settings.mix_deesser,
             instrumental_highpass_hz=settings.mix_instrumental_highpass_hz,
+            fade_in_ms=10.0 if position == 1 else 0.0,
+            fade_out_ms=40.0 if position == total else 0.0,
             output_format="wav",
         )
 

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
+
+from backend.app.services.audio_io import load_audio
 
 API = "/api/v1/audio"
 
@@ -57,6 +61,22 @@ def test_separate_unknown_job_returns_404(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "job_not_found"
+
+
+def test_separate_mock_keeps_a_non_silent_background(client: TestClient, uploaded_job: str) -> None:
+    """El modo ligero (``mock``) no puede entregar la pista instrumental vacía.
+
+    Antes escribía un WAV de ceros: el doblaje salía con la voz sobre el vacío y
+    la música y los efectos desaparecían sin avisar.
+    """
+    assert client.post(f"{API}/separate", json={"job_id": uploaded_job}).status_code == 200
+    job_dir = Path(client.app.state.storage.root) / uploaded_job
+
+    background = load_audio(job_dir / "stems" / "instrumental.wav")
+
+    assert background.frames > 0
+    assert background.rms_dbfs() > -45.0, "el fondo llegó en silencio"
+    assert float(abs(background.samples).max()) > 0.0
 
 
 def test_separate_invalid_job_id_returns_422(client: TestClient) -> None:

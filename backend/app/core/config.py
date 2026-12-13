@@ -126,7 +126,17 @@ class Settings(BaseSettings):
     mix_ceiling_dbfs: float = -1.0
     mix_vocal_gain_db: float = 0.0
     mix_instrumental_gain_db: float = -3.0
-    mix_ducking_db: float = 3.0
+    #: Atenuación del fondo mientras hay voz. 4 dB es el centro del rango audible
+    #: como "el fondo se aparta" sin que el espectador note un bache.
+    mix_ducking_db: float = 4.0
+    #: Ataque rápido (la voz entra y el fondo cede antes de la primera sílaba).
+    mix_ducking_attack_ms: float = 25.0
+    #: Liberación suave: la música y los efectos vuelven a su nivel en las pausas.
+    mix_ducking_release_ms: float = 320.0
+    #: Tope duro de atenuación: el fondo nunca se silencia, ni en los picos de voz.
+    mix_ducking_max_db: float = 6.0
+    #: ``ffmpeg`` usa ``sidechaincompress``; ``envelope`` la envolvente en NumPy.
+    mix_ducking_engine: Literal["ffmpeg", "envelope"] = "ffmpeg"
     mix_vocal_highpass_hz: float = 80.0
     mix_instrumental_highpass_hz: float = 30.0
     mix_presence_db: float = 1.5

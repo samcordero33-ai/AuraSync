@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -202,3 +203,64 @@ def test_legacy_pipeline_still_works(client: TestClient) -> None:
     status = wait_for_job(client, conversion.json()["job_id"])
     assert status["status"] == "completed"
     assert "f0_method" in status["result"], "el resultado de conversión conserva su forma"
+
+
+# ----------------------------------------------------------------------
+# El fondo (no_vocals) sobrevive al doblaje y a la unión de bloques
+# ----------------------------------------------------------------------
+def _segment_fades(client: TestClient, position: int, total: int) -> tuple[float, float]:
+    return client.app.state.dubbing._mix_params(position=position, total=total).fade_in_ms, (
+        client.app.state.dubbing._mix_params(position=position, total=total).fade_out_ms
+    )
+
+
+def test_segment_fades_only_apply_at_the_file_edges(client: TestClient) -> None:
+    """Un fundido por bloque dejaría un hueco de silencio en cada costura."""
+    assert _segment_fades(client, 1, 3) == (10.0, 0.0)
+    assert _segment_fades(client, 2, 3) == (0.0, 0.0)
+    assert _segment_fades(client, 3, 3) == (0.0, 40.0)
+    assert _segment_fades(client, 1, 1) == (10.0, 40.0)
+
+
+def test_final_mix_has_no_silent_gaps_between_segments(tmp_path: Path, monkeypatch) -> None:
+    """Con una entrada continua, el máster no puede tener baches de silencio.
+
+    El tono de prueba no tiene pausas, así que cualquier ventana muda del máster
+    es un artefacto del pipeline: el fondo desapareciendo al cambiar de bloque.
+    """
+    from backend.app.services.audio_io import load_audio
+
+    application = build_app(
+        monkeypatch,
+        tmp_path,
+        AURASYNC_PIPELINE_SEGMENT_SECONDS="5",
+        AURASYNC_PIPELINE_SEGMENT_MIN_SECONDS="2",
+        AURASYNC_PIPELINE_SEGMENT_MAX_SECONDS="6",
+    )
+    with TestClient(application) as client:
+        accepted = _post(client, seconds=18.0).json()
+        assert accepted["segments_total"] >= 3
+        status = wait_for_job(client, accepted["job_id"], timeout=120)
+        assert status["status"] == "completed", status
+
+        job_dir = Path(application.state.storage.root) / accepted["job_id"]
+        mixed = load_audio(job_dir / "mixes" / "final_mix.wav")
+
+        windows = [
+            mixed.slice_ms(start, start + 20).rms_dbfs()
+            for start in range(0, max(1, mixed.duration_ms - 20), 20)
+        ]
+        quietest, median = min(windows), float(np.median(windows))
+        assert quietest > median - 6.0, (
+            f"el máster cae {median - quietest:.1f} dB en algún punto: "
+            "el fondo se corta entre bloques"
+        )
+
+        # Las costuras entre bloques deben mantener el nivel del fondo.
+        for segment in status["result"]["segments"][1:]:
+            boundary = int(segment["start_seconds"] * 1000)
+            seam = mixed.slice_ms(boundary - 10, boundary + 10).rms_dbfs()
+            before = mixed.slice_ms(boundary - 210, boundary - 190).rms_dbfs()
+            assert seam > before - 3.0, (
+                f"hueco de {before - seam:.1f} dB en la costura de {segment['start_seconds']:.1f}s"
+            )

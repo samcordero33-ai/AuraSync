@@ -22,6 +22,9 @@ un compresor real, no al de un filtro ideal.
 from __future__ import annotations
 
 import logging
+import shutil
+import subprocess
+import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -39,10 +42,21 @@ from .audio_io import (
     frame_rms,
     load_audio,
     ms_to_frames,
+    save_audio,
     smooth_envelope,
 )
 
 logger = logging.getLogger(__name__)
+
+#: Por debajo de esto el fondo se considera vacío (no es música baja, es un fallo).
+BED_SILENCE_DBFS = -55.0
+
+#: Umbral del sidechain relativo al RMS de la voz. Con 7 dB y ratio 1,5 la
+#: reducción típica queda en −3 a −5 dB: el fondo se aparta sin desaparecer.
+SIDECHAIN_OFFSET_DB = 7.0
+#: Pendiente del compresor. Baja a propósito: un ratio alto convierte el ducking
+#: en un portazo cada vez que el actor sube el tono.
+SIDECHAIN_RATIO = 1.5
 
 #: Ventana de integración de sonoridad (ITU-R BS.1770-4): 400 ms al 75 % de solape.
 LOUDNESS_BLOCK_SECONDS = 0.4
@@ -64,8 +78,17 @@ class MixParams:
     vocal_gain_db: float = 0.0
     #: Ganancia del instrumental respecto a la voz (dB).
     instrumental_gain_db: float = -3.0
-    #: Reducción máxima del fondo cuando hay voz (dB). ``0`` desactiva el ducking.
-    ducking_db: float = 3.0
+    #: Reducción del fondo cuando hay voz (dB). ``0`` desactiva el ducking.
+    #: 3–5 dB es el rango en el que el fondo "se aparta" sin sonar a bache.
+    ducking_db: float = 4.0
+    #: Ataque del ducking (ms): rápido, para que el fondo ceda antes de la sílaba.
+    ducking_attack_ms: float = 25.0
+    #: Liberación del ducking (ms): suave, para que la música vuelva sin bombeo.
+    ducking_release_ms: float = 320.0
+    #: Tope duro de atenuación (dB): el fondo **nunca** se silencia.
+    ducking_max_db: float = 6.0
+    #: ``ffmpeg`` = ``sidechaincompress``; ``envelope`` = envolvente en NumPy.
+    ducking_engine: str = "ffmpeg"
     #: Sonoridad integrada objetivo de la mezcla (LUFS).
     target_lufs: float = -16.0
     #: Techo de pico del máster (dBFS).
@@ -93,6 +116,10 @@ class MixParams:
             "vocal_gain_db": self.vocal_gain_db,
             "instrumental_gain_db": self.instrumental_gain_db,
             "ducking_db": self.ducking_db,
+            "ducking_attack_ms": self.ducking_attack_ms,
+            "ducking_release_ms": self.ducking_release_ms,
+            "ducking_max_db": self.ducking_max_db,
+            "ducking_engine": self.ducking_engine,
             "target_lufs": self.target_lufs,
             "ceiling_dbfs": self.ceiling_dbfs,
             "vocal_highpass_hz": self.vocal_highpass_hz,
@@ -279,7 +306,15 @@ class AudioMixerService:
 
         ducking_db = 0.0
         if params.ducking_db > 0.0:
-            instrumental, ducking_db = self._duck(instrumental, vocal, params)
+            instrumental, ducking_db = self._apply_ducking(instrumental, vocal, params, warnings)
+
+        # El fondo no se descarta nunca: si llega vacío es un fallo de la
+        # separación, y el usuario lo oiría como "la música desapareció".
+        if instrumental.rms_dbfs() < BED_SILENCE_DBFS:
+            warnings.append(
+                f"La pista instrumental llegó prácticamente en silencio "
+                f"({instrumental.rms_dbfs():.0f} dBFS): revisa la separación."
+            )
 
         mixed = replace(vocal, samples=(vocal.samples + instrumental.samples).astype(np.float32))
         peak_before = mixed.peak_dbfs()
@@ -333,13 +368,40 @@ class AudioMixerService:
             return _filter(instrumental, highpass_hz=params.instrumental_highpass_hz, order=2)
         return instrumental
 
+    def _apply_ducking(
+        self,
+        instrumental: AudioClip,
+        vocal: AudioClip,
+        params: MixParams,
+        warnings: list[str],
+    ) -> tuple[AudioClip, float]:
+        """Aplica el ducking con el motor configurado, degradando con aviso.
+
+        ``ffmpeg`` es el camino normal (``sidechaincompress``, el mismo compresor
+        de programa que usa una mesa de mezclas); la envolvente en NumPy queda
+        como respaldo para entornos sin FFmpeg.
+        """
+        if params.ducking_engine == "ffmpeg":
+            result = self._duck_ffmpeg(instrumental, vocal, params)
+            if result is not None:
+                return result
+            warnings.append(
+                "FFmpeg no pudo aplicar el sidechain: se usó la envolvente interna "
+                "(mismo resultado audible, sin compresor externo)."
+            )
+        return self._duck(instrumental, vocal, params)
+
     def _duck(
         self, instrumental: AudioClip, vocal: AudioClip, params: MixParams
     ) -> tuple[AudioClip, float]:
-        """Baja el fondo cuando hay voz (sidechain con ataque/liberación suaves).
+        """Baja el fondo cuando hay voz (envolvente con ataque/liberación suaves).
 
-        El umbral es relativo al nivel de la propia voz (RMS − 6 dB): así el ducking
-        solo actúa en las frases y no en las respiraciones ni en las pausas.
+        El umbral es relativo al nivel de la propia voz (percentil 90 − 6 dB): así
+        el ducking solo actúa en las frases y no en las respiraciones ni en las
+        pausas, donde el fondo recupera su nivel sin bombeo.
+
+        La reducción se recorta a ``ducking_max_db``: el fondo se aparta, nunca se
+        silencia.
         """
         hop_ms = 10.0
         hop = max(1, ms_to_frames(hop_ms, vocal.sample_rate))
@@ -353,8 +415,12 @@ class AudioMixerService:
         # 12 dB por encima del umbral ya se considera voz a plena intensidad.
         excess = np.clip((vocal_db - threshold) / 12.0, 0.0, 1.0)
         reduction_db = -float(params.ducking_db) * excess
+        reduction_db = np.maximum(reduction_db, -abs(params.ducking_max_db))
         reduction_db = smooth_envelope(
-            reduction_db, attack_ms=40.0, release_ms=300.0, hop_ms=hop_ms
+            reduction_db,
+            attack_ms=params.ducking_attack_ms,
+            release_ms=params.ducking_release_ms,
+            hop_ms=hop_ms,
         )
 
         gain = np.power(10.0, reduction_db / 20.0).astype(np.float32)
@@ -362,6 +428,122 @@ class AudioMixerService:
             instrumental, samples=apply_envelope(instrumental.samples, gain, hop_length=hop)
         )
         return ducked, float(np.abs(reduction_db).max()) if reduction_db.size else 0.0
+
+    def _duck_ffmpeg(
+        self, instrumental: AudioClip, vocal: AudioClip, params: MixParams
+    ) -> tuple[AudioClip, float] | None:
+        """Ducking con ``sidechaincompress`` de FFmpeg, por archivos en disco.
+
+        Se escribe cada pista a un WAV temporal y se deja que FFmpeg aplique el
+        compresor de cadena lateral: la voz gobierna la ganancia del fondo con
+        ataque rápido y liberación lenta, que es exactamente el comportamiento
+        que se busca (el fondo cede al hablar y vuelve solo en las pausas).
+
+        El umbral se deriva de la propia voz (RMS − 7 dB) y el *ratio* es 1,5: con
+        una frase típica la reducción ronda 4 dB, sin llegar nunca al silencio.
+        Después se recorta la envolvente a ``ducking_max_db`` en NumPy, porque el
+        compresor de FFmpeg no admite un tope explícito.
+
+        Returns:
+            ``(fondo_atenuado, reducción_aplicada_db)`` o ``None`` si FFmpeg no
+            está disponible o falla, para que el llamador use la envolvente.
+        """
+        if shutil.which("ffmpeg") is None or instrumental.frames == 0:
+            return None
+
+        workdir = Path(tempfile.mkdtemp(prefix="aurasync-duck-"))
+        try:
+            voice_path = workdir / "voice.wav"
+            bed_path = workdir / "bed.wav"
+            out_path = workdir / "ducked.wav"
+            save_audio(voice_path, vocal, subtype="PCM_24")
+            save_audio(bed_path, instrumental, subtype="PCM_24")
+
+            threshold_db = float(np.clip(vocal.rms_dbfs() - SIDECHAIN_OFFSET_DB, -45.0, -12.0))
+            threshold = float(np.clip(db_to_amp(threshold_db), 0.001, 1.0))
+            filters = (
+                "[1:a]aformat=sample_fmts=fltp:channel_layouts=stereo[bed];"
+                "[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,highpass=f=120[sc];"
+                f"[bed][sc]sidechaincompress=threshold={threshold:.6f}:"
+                f"ratio={SIDECHAIN_RATIO}:"
+                f"attack={params.ducking_attack_ms:.1f}:release={params.ducking_release_ms:.1f}:"
+                "knee=2.5:makeup=1:level_sc=1[out]"
+            )
+            command = [
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(voice_path),
+                "-i",
+                str(bed_path),
+                "-filter_complex",
+                filters,
+                "-map",
+                "[out]",
+                "-c:a",
+                "pcm_s24le",
+                str(out_path),
+            ]
+            completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+            if completed.returncode != 0 or not out_path.is_file():
+                logger.warning(
+                    "sidechaincompress falló (%s): %s",
+                    completed.returncode,
+                    (completed.stderr or "").strip().splitlines()[-3:],
+                )
+                return None
+
+            ducked = load_audio(out_path, sample_rate=instrumental.sample_rate, mono=False)
+            if ducked.frames != instrumental.frames:
+                ducked = ducked.padded(instrumental.frames)
+                ducked = replace(ducked, samples=ducked.samples[: instrumental.frames])
+            return self._cap_ducking(instrumental, ducked, params)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.warning("sidechaincompress no disponible: %s", exc)
+            return None
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    @staticmethod
+    def _cap_ducking(
+        instrumental: AudioClip, ducked: AudioClip, params: MixParams
+    ) -> tuple[AudioClip, float]:
+        """Recorta la ganancia del compresor a ``ducking_max_db``.
+
+        FFmpeg decide la *forma* (ataque y liberación); aquí solo se pone el techo
+        para que ni el grito más fuerte deje el fondo mudo.
+        """
+        hop_ms = 10.0
+        hop = max(1, ms_to_frames(hop_ms, instrumental.sample_rate))
+        frame = hop * 4
+        original = frame_rms(instrumental.mono, frame_length=frame, hop_length=hop)
+        compressed = frame_rms(ducked.mono, frame_length=frame, hop_length=hop)
+        count = min(original.size, compressed.size)
+        original, compressed = original[:count], compressed[:count]
+
+        with np.errstate(divide="ignore", invalid="ignore"):
+            gain_db = amp_to_db(np.maximum(compressed, SILENCE_FLOOR)) - amp_to_db(
+                np.maximum(original, SILENCE_FLOOR)
+            )
+        gain_db = np.nan_to_num(gain_db, nan=0.0)
+        deepest = float(gain_db.min()) if gain_db.size else 0.0
+
+        # Camino normal: el compresor ya se quedó dentro del tope y se respeta su
+        # audio tal cual (ataque y liberación son los que calculó FFmpeg).
+        if deepest >= -abs(params.ducking_max_db):
+            return ducked, abs(deepest)
+
+        # Caso extremo: se recorta la envolvente y se reaplica al fondo original.
+        gain_db = np.clip(gain_db, -abs(params.ducking_max_db), 0.0)
+        gain = np.power(10.0, gain_db / 20.0).astype(np.float32)
+        capped = replace(
+            instrumental, samples=apply_envelope(instrumental.samples, gain, hop_length=hop)
+        )
+        return capped, float(np.abs(gain_db).max()) if gain_db.size else 0.0
 
     def _limit(self, clip: AudioClip, ceiling_dbfs: float) -> tuple[AudioClip, float]:
         """Limitador de picos con *lookahead* y liberación suave.
