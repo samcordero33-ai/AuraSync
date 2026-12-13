@@ -1,14 +1,14 @@
 # ---------------------------------------------------------------------------
-# AuraSync — imagen para Hugging Face Spaces (SDK docker)
+# AuraSync — imagen ligera para Render (runtime docker, plan free)
 #
 # Diferencias con el Dockerfile de producción:
-#   · Escucha en 7860 (puerto que exige el proxy de Spaces).
+#   · Escucha en $PORT (Render lo inyecta; por defecto 8000).
 #   · Instala solo dependencias ligeras: sin torch/demucs/whisperx, que pesan
-#     ~2 GB y no caben en el arranque de un Space gratuito.
+#     ~2 GB y no caben en el arranque de un servicio gratuito.
 #   · Los motores arrancan en modo determinista (mock/passthrough/dsp), así que
 #     el flujo completo —subida, job asíncrono, conversión, mezcla— funciona sin
-#     descargar pesos. Para modelos reales, cambia las variables del Space y usa
-#     hardware con GPU (ver README).
+#     descargar pesos. Para modelos reales, cambia las variables de entorno y usa
+#     hardware con GPU (ver deploy/README.md).
 # ---------------------------------------------------------------------------
 FROM python:3.11-slim
 
@@ -17,7 +17,7 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     HF_HOME=/tmp/hf \
-    PORT=7860
+    PORT=8000
 
 # FFmpeg decodifica cualquier audio/vídeo a WAV; libsndfile1 es el backend de soundfile.
 RUN apt-get update \
@@ -26,14 +26,14 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY requirements-space.txt ./
-RUN pip install -r requirements-space.txt
+COPY requirements-render.txt ./
+RUN pip install -r requirements-render.txt
 
 COPY backend ./backend
 COPY models ./models
 
-# Spaces ejecuta el contenedor con un UID arbitrario (1000): /data debe ser
-# escribible por cualquiera o el primer trabajo falla al crear el directorio.
+# El contenedor puede arrancar con un UID arbitrario: /data debe ser escribible
+# por cualquiera o el primer trabajo falla al crear el directorio.
 RUN mkdir -p /data && chmod 777 /data
 
 ENV AURASYNC_ENVIRONMENT=production \
@@ -47,8 +47,8 @@ ENV AURASYNC_ENVIRONMENT=production \
     AURASYNC_JOB_TTL_HOURS=2 \
     AURASYNC_LOG_LEVEL=INFO
 
-EXPOSE 7860
+EXPOSE 8000
 
-# `--proxy-headers` es obligatorio detrás del proxy de Spaces: sin él las URLs
+# `--proxy-headers` es obligatorio detrás del proxy de Render: sin él las URLs
 # de descarga que devuelve la API saldrían con el host interno del contenedor.
 CMD ["sh", "-c", "exec uvicorn backend.app.main:app --host 0.0.0.0 --port ${PORT} --workers 1 --proxy-headers --forwarded-allow-ips='*'"]

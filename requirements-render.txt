@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# AuraSync — dependencias del Space de Hugging Face (sin torch).
+# AuraSync — dependencias de la imagen ligera de despliegue (sin torch).
 #
 # Es `requirements-ci.txt` sin las herramientas de calidad: el contenedor solo
 # necesita servir la API y procesar audio. El código importa torch/demucs/
