@@ -1370,9 +1370,11 @@ despliegue vive en [`deploy/`](deploy/README.md):
 El servicio corre en **Render** (runtime docker, plan free): se duerme tras
 15 min sin tráfico y tarda ~30 s en el primer arranque.
 
-Verificado en local con Docker: la imagen arranca con un UID sin privilegios,
-responde `/api/v1/ping` y completa el pipeline entero (subida → `job_id` →
-mezcla) en 0,8 s sin descargar pesos.
+Verificado en local con Docker sobre esta imagen: arranca en `$PORT`, responde
+`/api/v1/ping` y completa el pipeline entero (subida → `job_id` →
+`mixes/final_mix.wav`) sin descargar pesos. Con motores `mock`/`dsp`: un clip de
+3 s tarda 0,35 s; 10 min de audio se parten en 15 segmentos y salen en 42 s
+(RTF 0,07) con un pico de 430 MB, así que cabe en los 512 MB del plan free.
 
 ---
 

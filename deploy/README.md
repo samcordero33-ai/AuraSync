@@ -39,6 +39,12 @@ las dependencias de [`requirements-render.txt`](../requirements-render.txt) —s
 torch, ~1,1 GB de imagen— y arranca con motores deterministas, así que el flujo
 completo responde sin descargar pesos.
 
+Presupuesto de memoria (medido con `--memory=512m`, el límite del plan free):
+10 min de audio → 15 segmentos, 42 s de proceso y **pico de 430 MB**, sin OOM.
+El pico depende del tamaño del bloque (40 s), no de la duración del archivo, así
+que subir el límite de subida no lo empeora; bajar `AURASYNC_PIPELINE_SEGMENT_SECONDS`
+lo reduce.
+
 ## Túnel temporal (solo pruebas)
 
 Mientras no haya host definitivo, `cloudflared` publica el contenedor local sin
